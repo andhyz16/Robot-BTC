@@ -1,0 +1,318 @@
+"""End-to-end automated tests for Bitcoin AI Multi-Robot Trading System (BTCUSD)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import HTTPException
+import pytest
+
+from ai.backtester import backtest_neural_network
+from ai.trainer import train_bitcoin_neural_network
+from config import TradingConfig
+from core.data_provider import MarketDataProvider, generate_synthetic_btc_ohlcv
+from core.indicators import enrich_dataframe, nearest_psychological_level
+from core.models import Direction, RobotVote
+from engine.consensus import ConsensusEngine
+from integrations.bridge_server import (
+    ExecutionReport,
+    ModeUpdate,
+    RobotConfigItem,
+    RobotConfigUpdate,
+    create_bridge_app,
+)
+from integrations.telegram_notifier import TelegramNotifier
+from main import BitcoinTradingOrchestrator
+from robots.derivatives_robot import DerivativesRobot
+from robots.sentiment_fng_robot import score_headline_for_btc
+from robots.smc_robot import SMCLiquidityRobot
+
+
+def _make_test_config(tmp_path: Path) -> TradingConfig:
+    cfg = TradingConfig(
+        mt5_enabled=False,
+        use_binance_public=False,
+        use_public_fallback=False,
+        telegram_enabled=False,
+        nn_model_path=tmp_path / "btc_test_nn.pt",
+        database_path=tmp_path / "btc_signals_test.db",
+        mt5_common_files_dir=tmp_path / "mt5_common",
+        bridge_api_key="btc-test-key-123",
+        min_signal_confidence=56.0,
+        auto_trade_min_confidence=62.0,
+    )
+    cfg.ensure_directories()
+    return cfg
+
+
+def test_btc_indicators_vwap_and_psych_levels() -> None:
+    df = generate_synthetic_btc_ohlcv(bars=250, timeframe="M15", seed=7)
+    assert len(df) == 250
+    en = enrich_dataframe(df)
+    for col in [
+        "ema_9",
+        "ema_21",
+        "ema_50",
+        "ema_200",
+        "vwap_48",
+        "rsi_14",
+        "macd_hist",
+        "atr_14",
+        "adx_14",
+        "bb_pos",
+        "vol_ratio",
+    ]:
+        assert col in en.columns
+        assert not en[col].isna().any()
+
+    lvl, dist_pct = nearest_psychological_level(92150.0, step=1000.0)
+    assert lvl == 92000.0
+    assert dist_pct > 0.0
+
+
+def test_btc_sentiment_lexicon_polarity() -> None:
+    bull = score_headline_for_btc("Bitcoin surges on record BlackRock spot ETF inflow and institutional adoption")
+    bear = score_headline_for_btc("Bitcoin crashes amid massive ETF outflow, SEC lawsuit and liquidation cascade")
+    assert bull > 0.45
+    assert bear < -0.45
+
+
+def test_derivatives_robot_short_squeeze_and_extreme_funding_veto(tmp_path: Path) -> None:
+    cfg = _make_test_config(tmp_path)
+    provider = MarketDataProvider(cfg)
+    ctx = provider.get_market_context(bars=150, offline_demo=True)
+
+    # Case 1: Negative funding + rising OI + aggressive taker buys -> Bullish short squeeze setup
+    ctx.derivatives = {
+        "available": True,
+        "source": "unit_test",
+        "funding_rate_pct": -0.032,
+        "oi_change_4h_pct": 3.5,
+        "long_short_ratio": 0.72,
+        "taker_buy_sell_ratio": 1.24,
+        "basis_pct": 0.02,
+    }
+    robot = DerivativesRobot(cfg)
+    vote = robot.analyze(ctx)
+    assert vote.available is True
+    assert vote.direction == Direction.BUY
+    assert vote.veto_trade is False
+    assert vote.details["funding_tag"] == "SHORT_SQUEEZE_ZONE"
+
+    # Case 2: Extreme overheated funding >= 0.10% triggers safety veto
+    ctx.derivatives["funding_rate_pct"] = 0.145
+    veto_vote = robot.analyze(ctx)
+    assert veto_vote.veto_trade is True
+    assert "Funding Rate Ekstrem" in veto_vote.veto_reason
+
+
+def test_pytorch_btc_nn_training_inference_and_backtest(tmp_path: Path) -> None:
+    cfg = _make_test_config(tmp_path)
+    df = generate_synthetic_btc_ohlcv(bars=500, timeframe="M15", seed=99)
+
+    metrics = train_bitcoin_neural_network(
+        df=df,
+        save_path=cfg.nn_model_path,
+        seq_len=24,
+        horizon=10,
+        epochs=5,
+        batch_size=32,
+        device="cpu",
+        data_source="unit_test",
+    )
+    assert cfg.nn_model_path.exists()
+    assert metrics["train_samples"] > 100
+    assert metrics["val_samples"] > 20
+    assert "gbdt_directional_accuracy_pct" in metrics
+    assert "blend_nn_weight" in metrics
+
+    bt = backtest_neural_network(df=df, model_path=cfg.nn_model_path, min_prob=0.38, min_margin=0.05)
+    assert bt["mode"] == "AI_ENSEMBLE"
+    assert "win_rate_pct" in bt
+    assert "max_drawdown_pct" in bt
+
+
+def test_consensus_veto_and_btc_scaled_risk_levels(tmp_path: Path) -> None:
+    cfg = _make_test_config(tmp_path)
+    provider = MarketDataProvider(cfg)
+    ctx = provider.get_market_context(bars=220, offline_demo=True)
+
+    strong_buy_votes = [
+        RobotVote("technical", "Tech", Direction.BUY, 0.82, 0.08, 0.10, 82.0, 0.74, True, False, "", "Bullish VWAP"),
+        RobotVote("neural_network", "NN", Direction.BUY, 0.78, 0.10, 0.12, 78.0, 0.68, True, False, "", "AI Buy"),
+        RobotVote("derivatives", "Deriv", Direction.BUY, 0.76, 0.10, 0.14, 76.0, 0.64, True, False, "", "Short squeeze"),
+        RobotVote("crypto_macro", "Macro", Direction.WAIT, 0.25, 0.25, 0.50, 50.0, 0.0, True, True, "FOMC Blackout", "News"),
+    ]
+
+    engine = ConsensusEngine(cfg)
+    sig = engine.aggregate(ctx, strong_buy_votes)
+    assert sig.decision == Direction.BUY
+    assert sig.buy_confidence > sig.sell_confidence
+    assert sig.risk_levels is not None
+    assert sig.risk_levels.stop_loss < sig.risk_levels.entry < sig.risk_levels.tp1 < sig.risk_levels.tp2 < sig.risk_levels.tp3
+    # Bitcoin SL distance must be realistically scaled (hundreds of USD, not Gold's $1)
+    assert sig.risk_levels.sl_distance > 100.0
+    assert sig.risk_levels.sl_pct >= 0.15
+    # FOMC veto must block auto-trade
+    assert sig.auto_trade_allowed is False
+    assert "FOMC Blackout" in sig.blocked_reason
+
+
+def test_full_orchestrator_telegram_and_bridge_api(tmp_path: Path) -> None:
+    cfg = _make_test_config(tmp_path)
+    df = generate_synthetic_btc_ohlcv(bars=450, timeframe="M15", seed=123)
+    train_bitcoin_neural_network(
+        df=df,
+        save_path=cfg.nn_model_path,
+        seq_len=24,
+        horizon=10,
+        epochs=4,
+        batch_size=32,
+        device="cpu",
+        data_source="unit_test",
+    )
+
+    orch = BitcoinTradingOrchestrator(cfg)
+    signal = orch.run_single_scan(offline_demo=True, notify=False)
+    assert len(signal.votes) == 8
+    assert signal.signal_id.startswith("BTC-")
+    assert abs((signal.buy_confidence + signal.sell_confidence + signal.neutral_confidence) - 100.0) <= 0.2
+    assert signal.funding_rate_pct is not None
+    assert signal.fear_greed_index is not None
+
+    # Check MT5 Common File sync (distinct from gold_ai_signal.json)
+    mt5_file = cfg.mt5_common_files_dir / "btc_ai_signal.json"
+    assert mt5_file.exists()
+
+    # Check Telegram message formatting
+    notifier = TelegramNotifier(cfg)
+    msg = notifier.format_message(signal)
+    assert "BITCOIN AI MULTI-ROBOT SIGNAL" in msg
+    assert signal.signal_id in msg
+
+    # Check FastAPI MT5 Bridge & Dashboard routes directly
+    app = create_bridge_app(
+        cfg,
+        orch.store,
+        scan_callback=lambda: orch.run_single_scan(offline_demo=True, notify=False),
+        dashboard_callback=orch.get_dashboard_state,
+        robot_update_callback=lambda items: orch.update_robots(items, offline_demo=True),
+        mode_update_callback=lambda mode: orch.set_trading_mode(mode, offline_demo=True),
+    )
+    routes = {r.path: r.endpoint for r in app.routes if hasattr(r, "endpoint")}
+
+    health_res = routes["/health"]()
+    assert health_res["status"] == "ok"
+    assert health_res["symbol"] == "BTCUSD"
+    assert health_res["has_signal"] is True
+
+    with pytest.raises(HTTPException) as exc_info:
+        routes["/api/v1/signal/latest"](x_api_key=None, api_key=None)
+    assert exc_info.value.status_code == 401
+
+    body = routes["/api/v1/signal/latest"](x_api_key=None, api_key="btc-test-key-123")
+    assert body["signal_id"] == signal.signal_id
+    assert "funding_rate_pct" in body
+    assert "fear_greed_index" in body
+    assert "deriv_dir" in body
+    assert "risk_scale" in body
+
+    # Mode switching scalping / intraday / swing
+    sw_dash = routes["/api/v1/dashboard/mode"](ModeUpdate(mode="swing"))
+    assert sw_dash["trading_mode"] == "swing"
+    assert sw_dash["timeframes"] == "H1/H4/D1"
+
+    # Toggle robots dynamically
+    updated = routes["/api/v1/dashboard/robots"](
+        RobotConfigUpdate(
+            robots=[
+                RobotConfigItem(name="technical", enabled=True, weight=0.4),
+                RobotConfigItem(name="derivatives", enabled=True, weight=0.4),
+                RobotConfigItem(name="sentiment_fng", enabled=False, weight=0.1),
+            ]
+        )
+    )
+    assert len(updated["signal"]["votes"]) == 7
+
+    exec_res = routes["/api/v1/execution"](
+        report=ExecutionReport(
+            signal_id=signal.signal_id,
+            status="EXECUTED",
+            ticket=554433,
+            action="BUY",
+            volume=0.02,
+            fill_price=92510.0,
+            sl=91700.0,
+            tp=94100.0,
+            message="OK",
+        ),
+        x_api_key=None,
+        api_key="btc-test-key-123",
+    )
+    assert exec_res["status"] == "recorded"
+
+
+def test_telegram_interactive_bot_derivatives_and_security(tmp_path: Path) -> None:
+    from integrations.telegram_bot import TELEGRAM_MENU_COMMANDS, TelegramBotController
+
+    cfg = _make_test_config(tmp_path)
+    cfg.telegram_enabled = True
+    cfg.telegram_bot_token = "123456:BTCTOKEN"
+    cfg.telegram_chat_id = "999888777"
+
+    orch = BitcoinTradingOrchestrator(cfg)
+    orch.run_single_scan(offline_demo=True, notify=False)
+
+    sent_calls = []
+
+    class _DummyResp:
+        status_code = 200
+
+        def json(self):
+            return {"ok": True, "result": True}
+
+    def _fake_post(url, json=None, timeout=10):
+        sent_calls.append((url, json))
+        return _DummyResp()
+
+    bot = TelegramBotController(cfg, orch, offline_demo=True, http_post=_fake_post)
+    assert bot.register_menu_commands() is True
+    assert len(sent_calls[-1][1]["commands"]) == len(TELEGRAM_MENU_COMMANDS)
+
+    # Reject unauthorized user
+    assert bot.handle_update({"message": {"chat": {"id": 111222333}, "text": "/pause"}}) is False
+    assert orch.auto_trade_paused is False
+
+    # Authorized /derivatives displays live funding & fear/greed
+    assert bot.handle_update({"message": {"chat": {"id": 999888777}, "text": "/derivatives"}}) is True
+    assert "Funding Rate" in sent_calls[-1][1]["text"]
+    assert "FEAR &amp; GREED" in sent_calls[-1][1]["text"]
+
+    # Authorized /pause locks MT5 auto_trade_allowed = 0
+    assert bot.handle_update({"message": {"chat": {"id": 999888777}, "text": "/pause"}}) is True
+    assert orch.auto_trade_paused is True
+    mt5_payload = orch.store.get_latest_mt5_payload()
+    assert mt5_payload is not None and mt5_payload["auto_trade_allowed"] == 0
+
+
+def test_smc_btc_liquidity_sweep_detection(tmp_path: Path) -> None:
+    cfg = _make_test_config(tmp_path)
+    provider = MarketDataProvider(cfg)
+    ctx = provider.get_market_context(bars=120, offline_demo=True)
+
+    # Craft a clean discount-zone Long Liquidation Sweep on the final candle
+    df = ctx.candles[cfg.primary_tf].copy()
+    prior_low = float(df.iloc[-30:-5]["low"].min())
+    last_idx = df.index[-1]
+    df.loc[last_idx, "open"] = prior_low + 80.0
+    df.loc[last_idx, "low"] = prior_low - 450.0
+    df.loc[last_idx, "close"] = prior_low + 320.0
+    df.loc[last_idx, "high"] = prior_low + 390.0
+    ctx.candles[cfg.primary_tf] = df
+    ctx.candles[cfg.trend_tf] = df  # Keep dealing-range consistent in discount zone
+
+    smc = SMCLiquidityRobot(cfg)
+    vote = smc.analyze(ctx)
+    assert vote.available is True
+    assert "LONG_LIQ_SWEEP" in str(vote.details.get("liquidity_sweep", ""))
+    assert vote.score > 0.0

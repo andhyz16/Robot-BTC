@@ -36,7 +36,7 @@ REM 2. Salin .env.example menjadi .env jika belum ada
 if not exist ".env" (
     echo [3/4] Membuat file .env dari .env.example...
     copy /Y ".env.example" ".env" >nul
-    echo       PENTING: Edit file .env untuk mengisi TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID!
+    echo       PENTING: Edit file .env untuk mengisi TELEGRAM_BOT_TOKEN ^& TELEGRAM_CHAT_ID!
 ) else (
     echo [3/4] File .env sudah ada, dilewati agar pengaturan Anda tidak tertimpa.
 )

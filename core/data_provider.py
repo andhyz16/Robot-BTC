@@ -652,6 +652,7 @@ class MarketDataProvider:
 
         return {
             "connected": True,
+            "login": int(getattr(acct, "login", 0)),
             "server": str(getattr(acct, "server", "")),
             "currency": str(getattr(acct, "currency", "USD")),
             "balance": round(float(acct.balance), 2),
@@ -672,7 +673,12 @@ class MarketDataProvider:
         today_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(hours=4)
         week_start = now_utc - timedelta(days=7)
 
-        def _summarize(dt_from: datetime) -> Dict[str, object]:
+        def _is_btc_deal(deal: object) -> bool:
+            sym = str(getattr(deal, "symbol", "")).upper()
+            magic = int(getattr(deal, "magic", 0))
+            return ("BTC" in sym) or ("BITCOIN" in sym) or (magic == 20260701)
+
+        def _summarize(dt_from: datetime, btc_only: bool = True) -> Dict[str, object]:
             deals = mt5.history_deals_get(dt_from, query_end) or []
             wins = 0
             losses = 0
@@ -683,6 +689,8 @@ class MarketDataProvider:
                 deal_type = int(getattr(d, "type", -1))
                 entry_type = int(getattr(d, "entry", -1))
                 if deal_type not in (0, 1) or entry_type not in (1, 2, 3):
+                    continue
+                if btc_only and not _is_btc_deal(d):
                     continue
                 pnl = (
                     float(getattr(d, "profit", 0.0))
@@ -712,9 +720,12 @@ class MarketDataProvider:
         currency = str(getattr(acct, "currency", "USD")) if acct is not None else "USD"
         return {
             "connected": True,
+            "login": int(getattr(acct, "login", 0)) if acct is not None else 0,
             "currency": currency,
-            "today": _summarize(today_start),
-            "last_7d": _summarize(week_start),
+            "today": _summarize(today_start, btc_only=True),
+            "last_7d": _summarize(week_start, btc_only=True),
+            "account_today": _summarize(today_start, btc_only=False),
+            "account_7d": _summarize(week_start, btc_only=False),
         }
 
     def shutdown(self) -> None:

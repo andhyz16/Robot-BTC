@@ -255,7 +255,7 @@ class TelegramBotController:
         lines = [
             "💰 <b>SALDO &amp; POSISI LIVE MT5</b>",
             "━━━━━━━━━━━━━━━━━━━━━━",
-            f"• Server : <code>{html.escape(str(info.get('server', '-')))}</code>",
+            f"• Akun / Server : <code>{info.get('login', '-')}</code> | <code>{html.escape(str(info.get('server', '-')))}</code>",
             f"• Balance : <b>{info['balance']:,.2f} {cur}</b>",
             f"• Equity : <b>{info['equity']:,.2f} {cur}</b>",
             f"• Free Margin : <code>{info['margin_free']:,.2f} {cur}</code>",
@@ -286,20 +286,29 @@ class TelegramBotController:
             return
         cur = html.escape(str(recap.get("currency", "USD")))
         t, w = recap["today"], recap["last_7d"]
+        at = recap.get("account_today")
+        aw = recap.get("account_7d")
         t_ico = "🟢" if t["net_pnl"] >= 0 else "🔴"
         w_ico = "🟢" if w["net_pnl"] >= 0 else "🔴"
         text = (
-            "📈 <b>REKAP PERFORMA TRADING MT5</b>\n"
+            "📈 <b>REKAP PERFORMA KHUSUS BITCOIN (BTC)</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
-            "📅 <b>Hari Ini:</b>\n"
+            f"🆔 Akun MT5 : <code>{recap.get('login', '-')}</code>\n\n"
+            "📅 <b>Hari Ini (BTC Saja):</b>\n"
             f"• Total Trade : <b>{t['trades']}</b> (Win {t['wins']} / Loss {t['losses']})\n"
             f"• Win Rate : <b>{t['win_rate_pct']}%</b> | PF : <b>{t.get('profit_factor', 0)}</b>\n"
-            f"• Net P&amp;L : {t_ico} <b>{t['net_pnl']:+,.2f} {cur}</b>\n\n"
-            "🗓 <b>7 Hari Terakhir:</b>\n"
+            f"• Net P&amp;L BTC : {t_ico} <b>{t['net_pnl']:+,.2f} {cur}</b>\n\n"
+            "🗓 <b>7 Hari Terakhir (BTC Saja):</b>\n"
             f"• Total Trade : <b>{w['trades']}</b> (Win {w['wins']} / Loss {w['losses']})\n"
             f"• Win Rate : <b>{w['win_rate_pct']}%</b> | PF : <b>{w.get('profit_factor', 0)}</b>\n"
-            f"• Net P&amp;L : {w_ico} <b>{w['net_pnl']:+,.2f} {cur}</b>"
+            f"• Net P&amp;L BTC : {w_ico} <b>{w['net_pnl']:+,.2f} {cur}</b>"
         )
+        if at and aw:
+            text += (
+                "\n\n🏦 <i>Total Semua Pair Akun (termasuk Emas/lainnya):</i>\n"
+                f"• Hari ini: <code>{at['trades']} trade ({at['net_pnl']:+,.2f} {cur})</code> | "
+                f"7h: <code>{aw['trades']} trade ({aw['net_pnl']:+,.2f} {cur})</code>"
+            )
         self.send_text(chat_id, text, reply_markup=self.build_main_keyboard())
 
     def _cmd_news(self, chat_id: Any) -> None:

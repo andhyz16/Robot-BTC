@@ -316,3 +316,36 @@ def test_smc_btc_liquidity_sweep_detection(tmp_path: Path) -> None:
     assert vote.available is True
     assert "LONG_LIQ_SWEEP" in str(vote.details.get("liquidity_sweep", ""))
     assert vote.score > 0.0
+
+
+def test_mt5_trade_recap_filters_btc_only_vs_gold(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    cfg = _make_test_config(tmp_path)
+    provider = MarketDataProvider(cfg)
+
+    fake_deals = [
+        SimpleNamespace(symbol="XAUUSD.vxc", magic=20260601, type=0, entry=1, profit=120.0, swap=0.0, commission=0.0),
+        SimpleNamespace(symbol="XAUUSD.vxc", magic=20260601, type=1, entry=1, profit=80.0, swap=0.0, commission=0.0),
+        SimpleNamespace(symbol="BTCUSD.vxc", magic=20260701, type=0, entry=1, profit=45.0, swap=-1.0, commission=0.0),
+    ]
+
+    class _FakeMT5:
+        def account_info(self):
+            return SimpleNamespace(login=123456, currency="USC")
+
+        def history_deals_get(self, dt_from, dt_to):
+            return fake_deals
+
+    provider._try_connect_mt5 = lambda: True  # type: ignore[method-assign]
+    provider._mt5_module = _FakeMT5()
+
+    recap = provider.get_mt5_trade_recap()
+    assert recap["connected"] is True
+    assert recap["login"] == 123456
+    # BTC-only recap must exclude XAUUSD deals
+    assert recap["today"]["trades"] == 1
+    assert recap["today"]["net_pnl"] == 44.0
+    # Account-wide recap still tracks all symbols combined
+    assert recap["account_today"]["trades"] == 3
+    assert recap["account_today"]["net_pnl"] == 244.0

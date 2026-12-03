@@ -119,7 +119,12 @@ class NeuralNetworkRobot(BaseRobot):
         p_sell, p_neutral, p_buy = float(ens_probs[0]), float(ens_probs[1]), float(ens_probs[2])
 
         combined_unc = min(1.0, 0.55 * mc_uncertainty + 0.45 * min(1.0, model_disagreement * 2.0))
+        trained_tf = str(self._ckpt.get("timeframe", "")).upper()
+        tf_mismatch = bool(trained_tf and trained_tf != context.primary_tf.upper())
+        # Dampen certainty if checkpoint timeframe doesn't match live trading timeframe
         certainty = max(0.45, 1.0 - 0.40 * combined_unc)
+        if tf_mismatch:
+            certainty *= 0.65
 
         p_buy_cal = p_buy * certainty
         p_sell_cal = p_sell * certainty
@@ -132,10 +137,10 @@ class NeuralNetworkRobot(BaseRobot):
         margin = p_buy_cal - p_sell_cal
         score = float(np.clip(margin * 1.45, -1.0, 1.0))
 
-        if p_buy_cal >= 0.40 and margin >= 0.08:
+        if p_buy_cal >= 0.42 and margin >= 0.10:
             direction = Direction.BUY
             confidence = max(p_buy_cal * 100.0, (p_buy_cal / max(p_buy_cal + p_sell_cal, 1e-6)) * 85.0)
-        elif p_sell_cal >= 0.40 and (-margin) >= 0.08:
+        elif p_sell_cal >= 0.42 and (-margin) >= 0.10:
             direction = Direction.SELL
             confidence = max(p_sell_cal * 100.0, (p_sell_cal / max(p_buy_cal + p_sell_cal, 1e-6)) * 85.0)
         else:
@@ -143,9 +148,10 @@ class NeuralNetworkRobot(BaseRobot):
             confidence = p_neutral_cal * 100.0
 
         val_dir_acc = self._ckpt.get("metrics", {}).get("directional_accuracy_pct", "N/A")
+        tf_warn = f" [TF {trained_tf}≠{context.primary_tf}, klik Train AI]" if tf_mismatch else ""
         summary = (
             f"{engine_label} -> BUY {p_buy_cal*100:.1f}% | SELL {p_sell_cal*100:.1f}% | "
-            f"WAIT {p_neutral_cal*100:.1f}% (unc {combined_unc*100:.0f}%, dir-acc {val_dir_acc}%)"
+            f"WAIT {p_neutral_cal*100:.1f}% (unc {combined_unc*100:.0f}%, dir-acc {val_dir_acc}%){tf_warn}"
         )
 
         return RobotVote(

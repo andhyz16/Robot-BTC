@@ -294,6 +294,7 @@ class BitcoinTradingOrchestrator:
             epochs=epochs,
             device=self.config.nn_device,
             data_source=source,
+            timeframe=self.config.primary_tf,
         )
         bt = backtest_neural_network(df=df, model_path=self.config.nn_model_path)
         return {"training": metrics, "backtest": bt}

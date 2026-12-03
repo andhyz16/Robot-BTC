@@ -349,3 +349,25 @@ def test_mt5_trade_recap_filters_btc_only_vs_gold(tmp_path: Path) -> None:
     # Account-wide recap still tracks all symbols combined
     assert recap["account_today"]["trades"] == 3
     assert recap["account_today"]["net_pnl"] == 244.0
+
+
+def test_consensus_strong_3robot_majority_beats_single_weak_dissent(tmp_path: Path) -> None:
+    """Regression: 3 strong SELL robots must not be paralyzed into WAIT by 1 weak BUY dissent."""
+    cfg = _make_test_config(tmp_path)
+    provider = MarketDataProvider(cfg)
+    ctx = provider.get_market_context(bars=220, offline_demo=True)
+
+    crash_votes = [
+        RobotVote("technical", "Tech", Direction.SELL, 0.08, 0.68, 0.24, 68.0, -0.585, True, False, "", "Bear MTF"),
+        RobotVote("neural_network", "AI", Direction.BUY, 0.45, 0.20, 0.35, 45.0, 0.314, True, False, "", "Weak bounce"),
+        RobotVote("derivatives", "Deriv", Direction.SELL, 0.12, 0.56, 0.32, 56.0, -0.402, True, False, "", "Bear OI"),
+        RobotVote("volatility_247", "Vol", Direction.SELL, 0.06, 0.74, 0.20, 74.0, -0.710, True, False, "", "Bear impulse"),
+        RobotVote("smc_liquidity", "SMC", Direction.WAIT, 0.08, 0.08, 0.84, 84.0, -0.028, True, False, "", "Neutral"),
+        RobotVote("crypto_macro", "Macro", Direction.WAIT, 0.08, 0.10, 0.82, 82.0, -0.088, True, False, "", "Neutral"),
+        RobotVote("sentiment_fng", "Sent", Direction.WAIT, 0.12, 0.25, 0.63, 63.0, -0.212, True, False, "", "Bearish lean"),
+    ]
+    engine = ConsensusEngine(cfg)
+    sig = engine.aggregate(ctx, crash_votes)
+    assert sig.decision == Direction.SELL
+    assert sig.sell_confidence >= 56.0
+    assert sig.sell_confidence > sig.buy_confidence + 20.0

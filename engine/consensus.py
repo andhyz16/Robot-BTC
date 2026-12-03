@@ -116,20 +116,25 @@ class ConsensusEngine:
             if v.direction in (Direction.BUY, Direction.SELL) and effective_weights[v.robot_name] > 0.0
         ]
         if len(directional_votes) >= 2:
-            bull_w = sum(effective_weights[v.robot_name] for v in directional_votes if v.direction == Direction.BUY)
-            bear_w = sum(effective_weights[v.robot_name] for v in directional_votes if v.direction == Direction.SELL)
-            total_dir_w = max(bull_w + bear_w, 1e-6)
-            alignment = abs(bull_w - bear_w) / total_dir_w
+            # Weight agreement by both robot weight AND directional conviction (|score|)
+            # so 1 weak dissenting vote cannot paralyze a strong 3-robot trend consensus.
+            bull_votes = [v for v in directional_votes if v.direction == Direction.BUY]
+            bear_votes = [v for v in directional_votes if v.direction == Direction.SELL]
+            bull_power = sum(effective_weights[v.robot_name] * max(abs(v.score), 0.20) for v in bull_votes)
+            bear_power = sum(effective_weights[v.robot_name] * max(abs(v.score), 0.20) for v in bear_votes)
+            total_power = max(bull_power + bear_power, 1e-6)
+            alignment = abs(bull_power - bear_power) / total_power
 
-            if alignment >= 0.70:
-                boost = 0.24 * alignment
-                shift = min(neutral_acc * 0.72, boost)
-                if bull_w > bear_w:
+            majority_cnt = max(len(bull_votes), len(bear_votes))
+            if alignment >= 0.70 or (alignment >= 0.52 and majority_cnt >= 3):
+                boost = 0.25 * alignment
+                shift = min(neutral_acc * 0.75, boost)
+                if bull_power > bear_power:
                     buy_acc += shift
                 else:
                     sell_acc += shift
                 neutral_acc -= shift
-            elif alignment < 0.35:
+            elif alignment < 0.30:
                 penalty = 0.28 * (1.0 - alignment)
                 buy_acc *= 1.0 - penalty
                 sell_acc *= 1.0 - penalty

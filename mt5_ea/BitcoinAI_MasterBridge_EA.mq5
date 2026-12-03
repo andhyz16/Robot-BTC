@@ -71,18 +71,19 @@ input double              InpFixedLot         = 0.01;    // Lot tetap jika Risk 
 input double              InpMaxLot           = 0.05;    // Batas maksimal lot pengaman
 input double              InpMaxDailyLossPct  = 5.0;     // Stop Auto-Trade jika rugi harian >= % ini
 
-input group "=== 5. Breakeven, Trailing & TP Runner (dalam USD per BTC) ==="
-input bool                InpUseBreakeven     = true;    // Pindahkan SL ke Breakeven saat profit
-input double              InpBeTriggerUsd     = 300.0;   // Profit minimal ($) untuk aktivasi BE
-input double              InpBeLockUsd        = 40.0;    // Kunci profit ($) saat BE aktif
+input group "=== 5. Breakeven, Trailing & TP Runner (Anti-Wick BTC dalam USD & % TP) ==="
+input bool                InpUseBreakeven     = true;    // Pindahkan SL ke Breakeven saat profit sudah jauh
+input double              InpBeTriggerPctOfTp = 65.0;    // Aktifkan BE setelah profit mencapai % jarak TP (0 = pakai USD)
+input double              InpBeTriggerUsd     = 650.0;   // Minimal profit ($) untuk BE (juga batas bawah jika pakai % TP)
+input double              InpBeLockUsd        = 150.0;   // Kunci profit ($) saat BE aktif (jauh dari noise spread!)
 input bool                InpUseTrailingStop  = true;    // Trailing Stop On/Off
-input double              InpTrailFromUsd     = 450.0;   // Mulai trailing setelah profit ($)
-input double              InpTrailDistUsd     = 320.0;   // Jarak trailing SL di belakang harga ($)
-input double              InpTrailStepUsd     = 20.0;    // Minimal perubahan SL ($) sebelum modify
+input double              InpTrailFromUsd     = 750.0;   // Mulai trailing setelah profit ($)
+input double              InpTrailDistUsd     = 450.0;   // Jarak trailing SL di belakang harga ($) agar lega untuk BTC
+input double              InpTrailStepUsd     = 35.0;    // Minimal perubahan SL ($) sebelum modify
 input bool                InpUseTpExtension   = true;    // Aktifkan TP Runner (Geser TP maju saat dekat TP)
-input double              InpTpExtTriggerUsd  = 120.0;   // Jarak sisa ke TP ($) untuk memicu geser TP
-input double              InpTpExtStepUsd     = 400.0;   // Tambahan jarak TP maju ($) tiap ekstensi
-input double              InpTpExtLockUsd     = 200.0;   // Tarik SL mengunci profit ($) di belakang harga
+input double              InpTpExtTriggerUsd  = 150.0;   // Jarak sisa ke TP ($) untuk memicu geser TP
+input double              InpTpExtStepUsd     = 500.0;   // Tambahan jarak TP maju ($) tiap ekstensi
+input double              InpTpExtLockUsd     = 280.0;   // Tarik SL mengunci profit ($) di belakang harga
 input int                 InpMaxTpExtensions  = 3;       // Maksimal kali geser TP per trade (0 = tanpa batas)
 
 input group "=== 6. Identitas & Tampilan ==="
@@ -509,7 +510,12 @@ void ManageOpenPositions()
       if(ptype == POSITION_TYPE_BUY)
       {
          double profitUsd = bid - openP;
-         if(InpUseBreakeven && profitUsd >= InpBeTriggerUsd)
+         double tpDistUsd = (curTP > openP) ? (curTP - openP) : 0.0;
+         double effBeTrigger = InpBeTriggerUsd;
+         if(InpBeTriggerPctOfTp > 0.0 && tpDistUsd > 0.0)
+            effBeTrigger = MathMax(InpBeTriggerUsd, tpDistUsd * (InpBeTriggerPctOfTp / 100.0));
+
+         if(InpUseBreakeven && profitUsd >= effBeTrigger)
          {
             double beSL = NormalizeDouble(openP + InpBeLockUsd, digits);
             if(curSL == 0.0 || beSL > curSL)
@@ -557,7 +563,12 @@ void ManageOpenPositions()
       else if(ptype == POSITION_TYPE_SELL)
       {
          double profitUsd = openP - ask;
-         if(InpUseBreakeven && profitUsd >= InpBeTriggerUsd)
+         double tpDistUsd = (curTP > 0.0 && curTP < openP) ? (openP - curTP) : 0.0;
+         double effBeTrigger = InpBeTriggerUsd;
+         if(InpBeTriggerPctOfTp > 0.0 && tpDistUsd > 0.0)
+            effBeTrigger = MathMax(InpBeTriggerUsd, tpDistUsd * (InpBeTriggerPctOfTp / 100.0));
+
+         if(InpUseBreakeven && profitUsd >= effBeTrigger)
          {
             double beSL = NormalizeDouble(openP - InpBeLockUsd, digits);
             if(curSL == 0.0 || beSL < curSL)

@@ -78,6 +78,7 @@ def train_bitcoin_neural_network(
     lr: float = 1.5e-3,
     device: str = "cpu",
     data_source: str = "unknown",
+    timeframe: str = "M15",
     seed: int = 42,
 ) -> Dict[str, Any]:
     """Train Bitcoin AI Ensemble (PyTorch HybridBitcoinNet + HistGradientBoosting) chronologically."""
@@ -263,6 +264,7 @@ def train_bitcoin_neural_network(
         "blend_gbdt_weight": round(1.0 - best_w_nn, 2),
         "class_distribution": class_dist,
         "data_source": data_source,
+        "timeframe": timeframe,
         "trained_at_utc": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -276,6 +278,7 @@ def train_bitcoin_neural_network(
         "feature_columns": FEATURE_COLUMNS,
         "seq_len": seq_len,
         "horizon": horizon,
+        "timeframe": timeframe,
         "scaler_mean": mean.tolist(),
         "scaler_std": std.tolist(),
         "blend_nn_weight": best_w_nn,

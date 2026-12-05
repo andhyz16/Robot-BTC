@@ -174,7 +174,7 @@ def test_full_orchestrator_telegram_and_bridge_api(tmp_path: Path) -> None:
 
     orch = BitcoinTradingOrchestrator(cfg)
     signal = orch.run_single_scan(offline_demo=True, notify=False)
-    assert len(signal.votes) == 8
+    assert len(signal.votes) == 9
     assert signal.signal_id.startswith("BTC-")
     assert abs((signal.buy_confidence + signal.sell_confidence + signal.neutral_confidence) - 100.0) <= 0.2
     assert signal.funding_rate_pct is not None
@@ -215,6 +215,7 @@ def test_full_orchestrator_telegram_and_bridge_api(tmp_path: Path) -> None:
     assert "funding_rate_pct" in body
     assert "fear_greed_index" in body
     assert "deriv_dir" in body
+    assert "sr_dir" in body
     assert "risk_scale" in body
 
     # Mode switching scalping / intraday / swing
@@ -232,7 +233,7 @@ def test_full_orchestrator_telegram_and_bridge_api(tmp_path: Path) -> None:
             ]
         )
     )
-    assert len(updated["signal"]["votes"]) == 7
+    assert len(updated["signal"]["votes"]) == 8
 
     exec_res = routes["/api/v1/execution"](
         report=ExecutionReport(
@@ -371,3 +372,87 @@ def test_consensus_strong_3robot_majority_beats_single_weak_dissent(tmp_path: Pa
     assert sig.decision == Direction.SELL
     assert sig.sell_confidence >= 56.0
     assert sig.sell_confidence > sig.buy_confidence + 20.0
+
+
+def test_btc_sr_price_action_breakout_rejection_and_floor_guard(tmp_path: Path) -> None:
+    from robots.sr_price_action_robot import SRPriceActionRobot
+
+    cfg = _make_test_config(tmp_path)
+    provider = MarketDataProvider(cfg)
+    ctx = provider.get_market_context(bars=120, offline_demo=True)
+
+    sr_robot = SRPriceActionRobot(cfg)
+    base_df = ctx.candles[cfg.primary_tf].copy()
+    prior = base_df.iloc[-48:-3]
+    res = float(prior["high"].max())
+    sup = float(prior["low"].min())
+    vol_avg = float(base_df["volume"].iloc[-22:-2].mean())
+
+    # 1. Resistance Breakout + Strong Volume -> BUY
+    df_bo = base_df.copy()
+    df_bo.iloc[-3, df_bo.columns.get_loc("close")] = res - 40.0
+    df_bo.iloc[-2, df_bo.columns.get_loc("open")] = res - 20.0
+    df_bo.iloc[-2, df_bo.columns.get_loc("low")] = res - 60.0
+    df_bo.iloc[-2, df_bo.columns.get_loc("high")] = res + 620.0
+    df_bo.iloc[-2, df_bo.columns.get_loc("close")] = res + 550.0
+    df_bo.iloc[-2, df_bo.columns.get_loc("volume")] = vol_avg * 1.8
+    df_bo.iloc[-1, df_bo.columns.get_loc("close")] = res + 580.0
+    ctx.candles[cfg.primary_tf] = df_bo
+    v_bo = sr_robot.analyze(ctx)
+    assert v_bo.direction == Direction.BUY
+    assert v_bo.details["setup"] == "RESISTANCE_BREAKOUT_BUY"
+    assert v_bo.score >= 0.85
+
+    # 2. Resistance Rejection / Bull-Trap Fakeout -> SELL
+    df_rej = base_df.copy()
+    df_rej.iloc[-3, df_rej.columns.get_loc("open")] = res - 250.0
+    df_rej.iloc[-3, df_rej.columns.get_loc("close")] = res - 30.0
+    df_rej.iloc[-2, df_rej.columns.get_loc("open")] = res - 20.0
+    df_rej.iloc[-2, df_rej.columns.get_loc("high")] = res + 320.0
+    df_rej.iloc[-2, df_rej.columns.get_loc("low")] = res - 380.0
+    df_rej.iloc[-2, df_rej.columns.get_loc("close")] = res - 310.0
+    df_rej.iloc[-1, df_rej.columns.get_loc("close")] = res - 330.0
+    ctx.candles[cfg.primary_tf] = df_rej
+    v_rej = sr_robot.analyze(ctx)
+    assert v_rej.direction == Direction.SELL
+    assert v_rej.details["setup"] == "RESISTANCE_REJECTION_SELL"
+
+    # 3. Support Rejection / Bear-Trap Fakeout -> BUY
+    df_sup_rej = base_df.copy()
+    df_sup_rej.iloc[-3, df_sup_rej.columns.get_loc("open")] = sup + 250.0
+    df_sup_rej.iloc[-3, df_sup_rej.columns.get_loc("close")] = sup + 30.0
+    df_sup_rej.iloc[-2, df_sup_rej.columns.get_loc("open")] = sup + 20.0
+    df_sup_rej.iloc[-2, df_sup_rej.columns.get_loc("low")] = sup - 320.0
+    df_sup_rej.iloc[-2, df_sup_rej.columns.get_loc("high")] = sup + 380.0
+    df_sup_rej.iloc[-2, df_sup_rej.columns.get_loc("close")] = sup + 310.0
+    df_sup_rej.iloc[-1, df_sup_rej.columns.get_loc("close")] = sup + 330.0
+    ctx.candles[cfg.primary_tf] = df_sup_rej
+    v_sup = sr_robot.analyze(ctx)
+    assert v_sup.direction == Direction.BUY
+    assert v_sup.details["setup"] == "SUPPORT_REJECTION_BUY"
+
+    # 4. Consensus Floor Guard blocks chasing SELL right above unbroken Support
+    votes = [
+        RobotVote("technical", "Tech", Direction.SELL, 0.08, 0.80, 0.12, 80.0, -0.75, True, False, "", "Bear"),
+        RobotVote("neural_network", "NN", Direction.SELL, 0.10, 0.76, 0.14, 76.0, -0.68, True, False, "", "AI Sell"),
+        RobotVote(
+            "sr_price_action",
+            "S/R",
+            Direction.WAIT,
+            0.08,
+            0.08,
+            0.84,
+            84.0,
+            0.0,
+            True,
+            False,
+            "",
+            "Tepat di atas Support",
+            details={"floor_warning": True, "support": sup, "resistance": res},
+        ),
+    ]
+    engine = ConsensusEngine(cfg)
+    sig = engine.aggregate(ctx, votes)
+    assert sig.decision == Direction.SELL
+    assert sig.auto_trade_allowed is False
+    assert "S/R Guard" in sig.blocked_reason

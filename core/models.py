@@ -200,6 +200,8 @@ class TradeSignal:
             "tech_score": _robot_score("technical"),
             "nn_dir": _robot_dir("neural_network"),
             "nn_score": _robot_score("neural_network"),
+            "sr_dir": _robot_dir("sr_price_action"),
+            "sr_score": _robot_score("sr_price_action"),
             "smc_dir": _robot_dir("smc_liquidity"),
             "smc_score": _robot_score("smc_liquidity"),
             "deriv_dir": _robot_dir("derivatives"),

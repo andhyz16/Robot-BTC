@@ -29,6 +29,7 @@ from robots.neural_network_robot import NeuralNetworkRobot
 from robots.performance_auditor_robot import PerformanceAuditorRobot
 from robots.sentiment_fng_robot import SentimentFearGreedRobot
 from robots.smc_robot import SMCLiquidityRobot
+from robots.sr_price_action_robot import SRPriceActionRobot
 from robots.technical_robot import TechnicalRobot
 from robots.volatility_247_robot import Volatility247Robot
 
@@ -53,6 +54,7 @@ class BitcoinTradingOrchestrator:
         self.robots: List[BaseRobot] = [
             TechnicalRobot(config),
             NeuralNetworkRobot(config),
+            SRPriceActionRobot(config),
             SMCLiquidityRobot(config),
             DerivativesRobot(config),
             CryptoMacroRobot(config),

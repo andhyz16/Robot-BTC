@@ -23,7 +23,7 @@ TELEGRAM_MENU_COMMANDS = [
     {"command": "mt5", "description": "Saldo, equity & posisi terbuka MT5"},
     {"command": "rekap", "description": "Rekap profit hari ini & 7 hari"},
     {"command": "news", "description": "Jadwal macro USD & berita kripto"},
-    {"command": "audit", "description": "Audit akurasi & ranking 8 robot"},
+    {"command": "audit", "description": "Audit akurasi & ranking 9 robot"},
     {"command": "robots", "description": "Atur aktif/nonaktif tiap robot"},
     {"command": "mode", "description": "Ganti mode Scalping / Intraday / Swing"},
     {"command": "pause", "description": "Rem darurat: jeda Auto-Trade MT5"},
@@ -179,7 +179,7 @@ class TelegramBotController:
         self.send_text(chat_id, text, reply_markup=self.build_main_keyboard())
 
     def _cmd_scan(self, chat_id: Any) -> None:
-        self.send_text(chat_id, "🔍 <i>8 Robot Bitcoin sedang menganalisa BTCUSD, Funding Rate &amp; AI...</i>")
+        self.send_text(chat_id, "🔍 <i>9 Robot Bitcoin sedang menganalisa BTCUSD, S/R, Funding Rate &amp; AI...</i>")
         signal = self.orchestrator.run_single_scan(offline_demo=self.offline_demo, notify=False)
         msg = self.orchestrator.telegram.format_message(signal)
         self.send_text(chat_id, msg, reply_markup=self.build_main_keyboard())
@@ -366,7 +366,7 @@ class TelegramBotController:
 
     def _cmd_robots(self, chat_id: Any) -> None:
         text = (
-            "🤖 <b>KELOLA 8 ROBOT BITCOIN</b>\n"
+            "🤖 <b>KELOLA 9 ROBOT BITCOIN</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             "Klik nama robot untuk <b>Aktifkan (✅)</b> atau <b>Nonaktifkan (❌)</b>:"
         )

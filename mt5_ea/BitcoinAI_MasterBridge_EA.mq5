@@ -133,6 +133,8 @@ struct SignalData
    double tech_score;
    string nn_dir;
    double nn_score;
+   string sr_dir;
+   double sr_score;
    string smc_dir;
    double smc_score;
    string deriv_dir;
@@ -270,6 +272,8 @@ bool ParseSignalJson(const string &json, SignalData &out)
    out.tech_score         = JsonGetDouble(json, "tech_score", 0.0);
    out.nn_dir             = JsonGetString(json, "nn_dir", "NA");
    out.nn_score           = JsonGetDouble(json, "nn_score", 0.0);
+   out.sr_dir             = JsonGetString(json, "sr_dir", "NA");
+   out.sr_score           = JsonGetDouble(json, "sr_score", 0.0);
    out.smc_dir            = JsonGetString(json, "smc_dir", "NA");
    out.smc_score          = JsonGetDouble(json, "smc_score", 0.0);
    out.deriv_dir          = JsonGetString(json, "deriv_dir", "NA");
@@ -812,7 +816,7 @@ void DrawDashboard()
    ObjectSetInteger(0, bg, OBJPROP_XDISTANCE, 12);
    ObjectSetInteger(0, bg, OBJPROP_YDISTANCE, 24);
    ObjectSetInteger(0, bg, OBJPROP_XSIZE, 455);
-   ObjectSetInteger(0, bg, OBJPROP_YSIZE, 342);
+   ObjectSetInteger(0, bg, OBJPROP_YSIZE, 362);
    ObjectSetInteger(0, bg, OBJPROP_BGCOLOR, C'16,18,26');
    ObjectSetInteger(0, bg, OBJPROP_BORDER_COLOR, C'247,147,26');
    ObjectSetInteger(0, bg, OBJPROP_BORDER_TYPE, BORDER_FLAT);
@@ -857,19 +861,22 @@ void DrawDashboard()
                g_sig.tp1, g_sig.tp2, g_sig.tp3, g_sig.rr_tp2), x, y, C'130,230,175', 9);
    y += 22;
 
-   SetHudLabel("BTCAI_R_HDR", "--- SKOR 8 ROBOT ANALISA BITCOIN ---", x, y, C'247,168,52', 8, true);
+   SetHudLabel("BTCAI_R_HDR", "--- SKOR 9 ROBOT ANALISA BITCOIN ---", x, y, C'247,168,52', 8, true);
    y += step;
    SetHudLabel("BTCAI_R1", StringFormat("Teknikal/VWAP : %-4s (%+5.1f) | AI Ensemble : %-4s (%+5.1f)",
                g_sig.tech_dir, g_sig.tech_score, g_sig.nn_dir, g_sig.nn_score), x, y, clrWhite, 8);
    y += step;
-   SetHudLabel("BTCAI_R2", StringFormat("SMC Likuidasi : %-4s (%+5.1f) | Derivatif   : %-4s (%+5.1f)",
-               g_sig.smc_dir, g_sig.smc_score, g_sig.deriv_dir, g_sig.deriv_score), x, y, clrWhite, 8);
+   SetHudLabel("BTCAI_R2", StringFormat("S/R PriceAct  : %-4s (%+5.1f) | SMC Likuid  : %-4s (%+5.1f)",
+               g_sig.sr_dir, g_sig.sr_score, g_sig.smc_dir, g_sig.smc_score), x, y, clrWhite, 8);
    y += step;
-   SetHudLabel("BTCAI_R3", StringFormat("Korelasi/Macro: %-4s (%+5.1f) | Sentimen/F&G: %-4s (%+5.1f)",
-               g_sig.macro_dir, g_sig.macro_score, g_sig.sent_dir, g_sig.sent_score), x, y, clrWhite, 8);
+   SetHudLabel("BTCAI_R3", StringFormat("Derivatif     : %-4s (%+5.1f) | Korelasi/Mac: %-4s (%+5.1f)",
+               g_sig.deriv_dir, g_sig.deriv_score, g_sig.macro_dir, g_sig.macro_score), x, y, clrWhite, 8);
    y += step;
-   SetHudLabel("BTCAI_R4", StringFormat("Volatilitas247: %-4s (%+5.1f) | Auditor     : %-4s (COACH)",
-               g_sig.vol_dir, g_sig.vol_score, g_sig.audit_dir), x, y, clrWhite, 8);
+   SetHudLabel("BTCAI_R4", StringFormat("Sentimen/F&G  : %-4s (%+5.1f) | Volatil 24/7: %-4s (%+5.1f)",
+               g_sig.sent_dir, g_sig.sent_score, g_sig.vol_dir, g_sig.vol_score), x, y, clrWhite, 8);
+   y += step;
+   SetHudLabel("BTCAI_R5", StringFormat("Auditor Coach : %-4s (WALK-FORWARD AUDIT)",
+               g_sig.audit_dir), x, y, C'165,215,195', 8);
    y += 22;
 
    double todayPnL = GetTodayProfitLoss();

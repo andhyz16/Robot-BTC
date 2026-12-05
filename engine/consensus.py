@@ -8,8 +8,9 @@ from config import TradingConfig
 from core.models import Direction, MarketContext, RobotVote, TradeSignal
 from engine.risk_manager import RiskManager
 
-# Event/regime-driven Bitcoin robots that naturally abstain (WAIT) when no sweep/funding extreme/macro shock is active
+# Event/regime-driven Bitcoin robots that naturally abstain (WAIT) when no sweep/S&R trigger/funding extreme is active
 EVENT_DRIVEN_ROBOTS = {
+    "sr_price_action",
     "smc_liquidity",
     "derivatives",
     "crypto_macro",
@@ -177,6 +178,21 @@ class ConsensusEngine:
 
         if veto_reasons:
             blocked_reasons.extend(veto_reasons)
+
+        # Ceiling / Floor Guard from S/R Price Action Robot:
+        # Avoid chasing BUY right under unbroken Resistance or SELL right above unbroken Support
+        for v in active_votes:
+            if v.robot_name == "sr_price_action" and v.details:
+                if decision == Direction.BUY and v.details.get("ceiling_warning"):
+                    res_lvl = v.details.get("resistance", 0)
+                    blocked_reasons.append(
+                        f"S/R Guard: Harga tepat di bawah Resistance ${res_lvl:,.0f} (tunggu breakout close)"
+                    )
+                elif decision == Direction.SELL and v.details.get("floor_warning"):
+                    sup_lvl = v.details.get("support", 0)
+                    blocked_reasons.append(
+                        f"S/R Guard: Harga tepat di atas Support ${sup_lvl:,.0f} (tunggu breakdown close)"
+                    )
 
         if decision in (Direction.BUY, Direction.SELL) and risk_levels is not None:
             if risk_levels.tp2_rr < self.config.min_risk_reward:

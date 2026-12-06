@@ -106,10 +106,20 @@ class TelegramNotifier:
         )
         return "\n".join(lines)
 
+    def reset_cooldown(self) -> None:
+        """Clear anti-spam cooldown (e.g. immediately after an active BTC trade closes at TP/SL)."""
+        self._last_sent_time = None
+        self._last_sent_decision = None
+        self._last_sent_conf = 0.0
+
     def should_send(self, signal: TradeSignal, force: bool = False) -> bool:
         if force:
             return True
-        if signal.decision == Direction.WAIT and not self.config.telegram_send_wait_signals:
+        # Strictly send BUY/SELL signals with confidence > telegram_min_confidence (default > 55%)
+        if signal.decision not in (Direction.BUY, Direction.SELL):
+            if not self.config.telegram_send_wait_signals:
+                return False
+        elif signal.final_confidence <= self.config.telegram_min_confidence:
             return False
 
         now = datetime.now(timezone.utc)
@@ -125,6 +135,50 @@ class TelegramNotifier:
         if signal.final_confidence - self._last_sent_conf >= 8.0:
             return True
         return False
+
+    def send_trade_closed_notice(self, deal: dict, next_signal: Optional[TradeSignal] = None) -> bool:
+        """Notify Telegram cleanly when an open BTC position hits TP/SL and analysis resumes."""
+        if not self.config.telegram_enabled or not self.config.telegram_bot_token or not self.config.telegram_chat_id:
+            return False
+
+        pnl = float(deal.get("profit", 0.0))
+        cur = html.escape(str(deal.get("currency", "USD")))
+        reason = html.escape(str(deal.get("reason", "CLOSE")))
+        sym = html.escape(str(deal.get("symbol", self.config.symbol)))
+        icon = "🎯" if pnl >= 0 else "🛑"
+        pnl_ico = "🟢" if pnl >= 0 else "🔴"
+
+        next_note = "Robot kembali memantau pasar untuk sinyal BUY/SELL &gt; 55% berikutnya."
+        if (
+            next_signal is not None
+            and next_signal.decision in (Direction.BUY, Direction.SELL)
+            and next_signal.final_confidence > self.config.telegram_min_confidence
+        ):
+            next_note = (
+                f"Analisa terbaru langsung terdeteksi: <b>{next_signal.decision.value} "
+                f"({next_signal.final_confidence:.1f}%)</b> — detail dikirim di bawah."
+            )
+
+        text = (
+            f"{icon} <b>POSISI BITCOIN SELESAI ({reason}) — {sym}</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"• Lot / Harga Close : <code>{deal.get('volume', 0.0):.2f}</code> @ <code>${float(deal.get('price', 0.0)):,.2f}</code>\n"
+            f"• Hasil P&amp;L : {pnl_ico} <b>{pnl:+,.2f} {cur}</b>\n"
+            f"• Status Robot : {next_note}"
+        )
+        url = f"https://api.telegram.org/bot{self.config.telegram_bot_token}/sendMessage"
+        payload = {
+            "chat_id": self.config.telegram_chat_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        try:
+            resp = requests.post(url, json=payload, timeout=10)
+            return resp.status_code == 200
+        except Exception as exc:
+            logger.error("Failed sending trade closed notice: %s", exc)
+            return False
 
     def send_signal(self, signal: TradeSignal, force: bool = False) -> bool:
         if not self.config.telegram_enabled:

@@ -456,3 +456,88 @@ def test_btc_sr_price_action_breakout_rejection_and_floor_guard(tmp_path: Path) 
     assert sig.decision == Direction.SELL
     assert sig.auto_trade_allowed is False
     assert "S/R Guard" in sig.blocked_reason
+
+
+def test_telegram_threshold_55_and_mute_while_in_trade(tmp_path: Path) -> None:
+    from core.models import TradeSignal
+
+    cfg = _make_test_config(tmp_path)
+    cfg.telegram_enabled = True
+    cfg.telegram_bot_token = "123:TEST"
+    cfg.telegram_chat_id = "999"
+    cfg.telegram_min_confidence = 55.0
+    cfg.telegram_mute_while_in_trade = True
+
+    notifier = TelegramNotifier(cfg)
+
+    def _sig(dec: Direction, conf: float) -> TradeSignal:
+        return TradeSignal(
+            signal_id=TradeSignal.new_id(),
+            timestamp_utc="2026-12-07T00:00:00+00:00",
+            epoch_utc=1796601600,
+            symbol="BTCUSD",
+            timeframe="M15",
+            decision=dec,
+            buy_confidence=conf if dec == Direction.BUY else 15.0,
+            sell_confidence=conf if dec == Direction.SELL else 15.0,
+            neutral_confidence=max(0.0, 100.0 - conf - 15.0),
+            final_confidence=conf,
+            composite_score=0.5,
+            auto_trade_allowed=True,
+            blocked_reason="",
+            data_source="unit_test",
+            current_price=44000.0,
+            spread_usd=30.0,
+            risk_levels=None,
+            votes=[],
+            summary_text="Test",
+        )
+
+    # 1. WAIT and <= 55% BUY/SELL must NOT be sent automatically
+    assert notifier.should_send(_sig(Direction.WAIT, 80.0)) is False
+    assert notifier.should_send(_sig(Direction.BUY, 55.0)) is False
+    assert notifier.should_send(_sig(Direction.SELL, 54.9)) is False
+    assert notifier.should_send(_sig(Direction.BUY, 55.1)) is True
+    assert notifier.should_send(_sig(Direction.SELL, 64.0)) is True
+
+    # 2. Orchestrator mutes Telegram while open BTC position exists, then wakes up on TP/SL close
+    orch = BitcoinTradingOrchestrator(cfg)
+    provider = MarketDataProvider(cfg)
+    demo_ctx = provider.get_market_context(bars=120, offline_demo=True)
+    orch.data_provider.get_market_context = lambda bars=400, offline_demo=False: demo_ctx  # type: ignore[method-assign]
+
+    sent_signals = []
+    closed_notices = []
+    orch.telegram.send_signal = lambda s, force=False: sent_signals.append((s.signal_id, force)) or True  # type: ignore[method-assign]
+    orch.telegram.send_trade_closed_notice = lambda deal, next_signal=None: closed_notices.append(deal) or True  # type: ignore[method-assign]
+
+    # Step A: Active BTC position open -> scan runs, but NO Telegram signal sent
+    orch.data_provider.get_btc_position_state = lambda: {  # type: ignore[method-assign]
+        "connected": True,
+        "open_btc_count": 1,
+        "latest_closed_deal": None,
+    }
+    orch.run_single_scan(offline_demo=False, notify=True)
+    assert orch._in_btc_trade is True
+    assert len(sent_signals) == 0
+    assert len(closed_notices) == 0
+
+    # Step B: Position hits TP -> closed notice sent + fresh analysis allowed immediately
+    orch.data_provider.get_btc_position_state = lambda: {  # type: ignore[method-assign]
+        "connected": True,
+        "open_btc_count": 0,
+        "latest_closed_deal": {
+            "ticket": 778899,
+            "symbol": "BTCUSD.vxc",
+            "volume": 0.02,
+            "price": 45200.0,
+            "profit": 18.5,
+            "currency": "USC",
+            "reason": "TP",
+        },
+    }
+    orch.run_single_scan(offline_demo=False, notify=True)
+    assert orch._in_btc_trade is False
+    assert len(closed_notices) == 1
+    assert closed_notices[0]["reason"] == "TP"
+    assert len(sent_signals) == 1

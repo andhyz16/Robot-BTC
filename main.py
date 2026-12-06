@@ -69,6 +69,8 @@ class BitcoinTradingOrchestrator:
 
         self._scan_lock = threading.Lock()
         self.auto_trade_paused: bool = False
+        self._in_btc_trade: bool = False
+        self._last_notified_closed_ticket: int = 0
         self.last_signal: Optional[TradeSignal] = None
         self.last_candles: List[Dict[str, Any]] = []
         self._train_state: Dict[str, Any] = {"running": False, "error": None, "last_result": None}
@@ -118,7 +120,35 @@ class BitcoinTradingOrchestrator:
             self.store.save_signal(signal)
 
             if notify:
-                self.telegram.send_signal(signal, force=force_telegram)
+                if force_telegram:
+                    self.telegram.send_signal(signal, force=True)
+                elif self.config.telegram_mute_while_in_trade:
+                    pos_state = (
+                        {"connected": False, "open_btc_count": 0, "latest_closed_deal": None}
+                        if offline_demo
+                        else self.data_provider.get_btc_position_state()
+                    )
+                    open_cnt = int(pos_state.get("open_btc_count", 0))
+                    if open_cnt > 0:
+                        self._in_btc_trade = True
+                        logger.info(
+                            "Posisi BTC aktif di MT5 (%d posisi) — robot tetap analisa di background, notifikasi Telegram dijeda sampai TP/SL.",
+                            open_cnt,
+                        )
+                    else:
+                        if self._in_btc_trade:
+                            # Position just closed (TP or SL)! Reset cooldown & announce outcome
+                            self._in_btc_trade = False
+                            self.telegram.reset_cooldown()
+                            closed_deal = pos_state.get("latest_closed_deal")
+                            if isinstance(closed_deal, dict):
+                                c_ticket = int(closed_deal.get("ticket", 0))
+                                if c_ticket > 0 and c_ticket != self._last_notified_closed_ticket:
+                                    self._last_notified_closed_ticket = c_ticket
+                                    self.telegram.send_trade_closed_notice(closed_deal, next_signal=signal)
+                        self.telegram.send_signal(signal, force=False)
+                else:
+                    self.telegram.send_signal(signal, force=False)
 
             return signal
 

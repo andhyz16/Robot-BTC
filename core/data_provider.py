@@ -728,6 +728,69 @@ class MarketDataProvider:
             "account_7d": _summarize(week_start, btc_only=False),
         }
 
+    def get_btc_position_state(self) -> Dict[str, Any]:
+        """Lightweight MT5 check for active BTC open positions and latest closed BTC deal (TP/SL)."""
+        if not self._try_connect_mt5():
+            return {"connected": False, "open_btc_count": 0, "latest_closed_deal": None}
+
+        mt5 = self._mt5_module
+
+        def _is_btc(obj: object) -> bool:
+            sym = str(getattr(obj, "symbol", "")).upper()
+            magic = int(getattr(obj, "magic", 0))
+            return ("BTC" in sym) or ("BITCOIN" in sym) or (magic == 20260701)
+
+        open_raw = mt5.positions_get() or []
+        open_btc = [p for p in open_raw if _is_btc(p)]
+
+        latest_closed = None
+        if not open_btc:
+            now_utc = datetime.now(timezone.utc)
+            deals = mt5.history_deals_get(now_utc - timedelta(hours=24), now_utc + timedelta(hours=24)) or []
+            closed_btc = []
+            for d in deals:
+                if int(getattr(d, "type", -1)) not in (0, 1):
+                    continue
+                if int(getattr(d, "entry", -1)) not in (1, 2, 3):
+                    continue
+                if not _is_btc(d):
+                    continue
+                closed_btc.append(d)
+
+            if closed_btc:
+                d = max(closed_btc, key=lambda x: int(getattr(x, "time", 0)))
+                pnl = (
+                    float(getattr(d, "profit", 0.0))
+                    + float(getattr(d, "swap", 0.0))
+                    + float(getattr(d, "commission", 0.0))
+                )
+                reason_code = int(getattr(d, "reason", -1))
+                # MT5 DEAL_REASON_SL = 4, DEAL_REASON_TP = 5
+                if reason_code == 5:
+                    close_reason = "TP"
+                elif reason_code == 4:
+                    close_reason = "SL"
+                else:
+                    close_reason = "TP/PROFIT" if pnl >= 0 else "SL/LOSS"
+
+                acct = mt5.account_info()
+                currency = str(getattr(acct, "currency", "USD")) if acct is not None else "USD"
+                latest_closed = {
+                    "ticket": int(getattr(d, "ticket", 0)),
+                    "symbol": str(getattr(d, "symbol", self.config.symbol)),
+                    "volume": float(getattr(d, "volume", 0.0)),
+                    "price": round(float(getattr(d, "price", 0.0)), 2),
+                    "profit": round(pnl, 2),
+                    "currency": currency,
+                    "reason": close_reason,
+                }
+
+        return {
+            "connected": True,
+            "open_btc_count": len(open_btc),
+            "latest_closed_deal": latest_closed,
+        }
+
     def shutdown(self) -> None:
         if self._mt5_connected and self._mt5_module is not None:
             try:

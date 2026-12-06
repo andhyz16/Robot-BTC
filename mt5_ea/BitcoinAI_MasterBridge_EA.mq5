@@ -64,11 +64,11 @@ input double              InpTakeProfitUsd    = 900.0;   // TakeProfit Fixed USD
 input double              InpStopLossUsd      = 550.0;   // StopLoss Fixed USD (jika SLTP_FIXED_USD)
 
 input group "=== 4. Manajemen Risiko & Lot (Skala Dinamis Volatilitas BTC) ==="
-input bool                InpUseRiskSizing    = false;   // Hitung lot otomatis berbasis % risiko SL
-input double              InpRiskPercent      = 1.0;     // Risiko per trade (% dari Balance)
+input bool                InpUseRiskSizing    = true;    // Hitung lot otomatis berbasis % risiko SL (mengikuti saldo!)
+input double              InpRiskPercent      = 1.5;     // Risiko per trade (% dari Balance)
 input bool                InpApplyVolScale    = true;    // Perkecil lot otomatis saat volatilitas tinggi/weekend
 input double              InpFixedLot         = 0.01;    // Lot tetap jika Risk Sizing = false
-input double              InpMaxLot           = 0.05;    // Batas maksimal lot pengaman
+input double              InpMaxLot           = 0.20;    // Batas maksimal lot pengaman (naikkan seiring saldo membesar)
 input double              InpMaxDailyLossPct  = 5.0;     // Stop Auto-Trade jika rugi harian >= % ini
 
 input group "=== 5. Breakeven, Trailing & TP Runner (Anti-Wick BTC dalam USD & % TP) ==="
@@ -829,9 +829,12 @@ void DrawDashboard()
    y += 22;
 
    double liveSpread = SymbolInfoDouble(_Symbol, SYMBOL_ASK) - SymbolInfoDouble(_Symbol, SYMBOL_BID);
-   string modeStr = (InpExecutionMode == MODE_AUTO_TRADE) ? "AUTO-TRADE" : "SIGNAL-ONLY";
-   SetHudLabel("BTCAI_META", StringFormat("Mode: %s | Bridge: %s | Spread: $%.2f",
-               modeStr, g_lastChannelUsed, liveSpread), x, y, C'175,185,200', 8);
+   double previewSl  = (g_sig.valid && g_sig.atr > 0.0) ? (g_sig.atr * 1.45) : InpStopLossUsd;
+   double nextLot    = CalculateLotSize(previewSl);
+   string modeStr    = (InpExecutionMode == MODE_AUTO_TRADE) ? "AUTO-TRADE" : "SIGNAL-ONLY";
+   string lotMode    = InpUseRiskSizing ? StringFormat("Auto %.1f%%", InpRiskPercent) : "Fixed";
+   SetHudLabel("BTCAI_META", StringFormat("Mode: %s | %s | Spread: $%.1f | Lot: %.2f (%s)",
+               modeStr, g_lastChannelUsed, liveSpread, nextLot, lotMode), x, y, C'175,185,200', 8);
    y += step;
 
    if(!g_sig.valid)

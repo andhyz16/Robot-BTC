@@ -541,3 +541,45 @@ def test_telegram_threshold_55_and_mute_while_in_trade(tmp_path: Path) -> None:
     assert len(closed_notices) == 1
     assert closed_notices[0]["reason"] == "TP"
     assert len(sent_signals) == 1
+
+
+def test_trend_guard_blocks_counter_trend_sell_and_weekend_skips_tradfi(tmp_path: Path) -> None:
+    from datetime import datetime, timezone
+    import numpy as np
+    import pandas as pd
+    from robots.crypto_macro_robot import CryptoMacroRobot
+
+    cfg = _make_test_config(tmp_path)
+    provider = MarketDataProvider(cfg)
+    ctx = provider.get_market_context(bars=120, offline_demo=True)
+
+    # Craft a strong roaring uptrend ($41k -> $47k) on both primary_tf and trend_tf
+    for tf in (cfg.primary_tf, cfg.trend_tf):
+        df = ctx.candles[tf].copy()
+        trend_prices = np.linspace(41000.0, 47400.0, len(df))
+        df["open"] = trend_prices - 40.0
+        df["close"] = trend_prices
+        df["high"] = trend_prices + 60.0
+        df["low"] = trend_prices - 80.0
+        ctx.candles[tf] = df
+    ctx.bid = 47400.0
+    ctx.ask = 47430.0
+
+    # Even if two robots vote moderate SELL (65%) against a roaring bull trend, Trend Guard must block auto-trade!
+    counter_sell_votes = [
+        RobotVote("neural_network", "AI", Direction.SELL, 0.14, 0.66, 0.20, 66.0, -0.55, True, False, "", "Stale bear"),
+        RobotVote("smc_liquidity", "SMC", Direction.SELL, 0.14, 0.64, 0.22, 64.0, -0.52, True, False, "", "Premium"),
+    ]
+    engine = ConsensusEngine(cfg)
+    sig = engine.aggregate(ctx, counter_sell_votes)
+    assert sig.decision == Direction.SELL
+    assert sig.auto_trade_allowed is False
+    assert "Trend Guard" in sig.blocked_reason
+
+    # On Saturday UTC, CryptoMacroRobot must skip closed TradFi (NDX/DXY/VIX/GOLD) and only score live 24/7 ETH
+    ctx.timestamp_utc = datetime(2026, 12, 5, 14, 0, tzinfo=timezone.utc)  # Saturday
+    macro_robot = CryptoMacroRobot(cfg)
+    m_vote = macro_robot.analyze(ctx)
+    assert m_vote.available is True
+    assets_used = set((m_vote.details or {}).get("assets", {}).keys())
+    assert assets_used == {"ETH"}

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import List, Optional
 
 from config import TradingConfig
+from core.indicators import ema, rolling_vwap
 from core.models import Direction, MarketContext, RobotVote, TradeSignal
 from engine.risk_manager import RiskManager
 
@@ -49,6 +50,39 @@ class ConsensusEngine:
                     fng_val = int(fng["value"])
                     fng_label = str(fng.get("classification", ""))
         return funding_pct, fng_val, fng_label
+
+    def _detect_live_trend_regime(self, context: MarketContext) -> str:
+        """
+        Detect unmistakable active BULLISH or BEARISH trend on primary_tf + trend_tf
+        so the bot refuses to repeatedly short a roaring bull rally (or buy a vertical crash).
+        """
+        p_df = context.candles.get(context.primary_tf)
+        t_df = context.candles.get(context.trend_tf)
+        if p_df is None or len(p_df) < 55:
+            return "NEUTRAL"
+
+        p_close = float(p_df["close"].iloc[-1])
+        p_ema21 = float(ema(p_df["close"], 21).iloc[-1])
+        p_ema50 = float(ema(p_df["close"], 50).iloc[-1])
+        p_vwap = float(rolling_vwap(p_df, 48).iloc[-1])
+
+        p_bull = (p_close > p_ema21) and (p_ema21 > p_ema50) and (p_close > p_vwap)
+        p_bear = (p_close < p_ema21) and (p_ema21 < p_ema50) and (p_close < p_vwap)
+
+        if t_df is not None and len(t_df) >= 30:
+            t_close = float(t_df["close"].iloc[-1])
+            t_ema9 = float(ema(t_df["close"], 9).iloc[-1])
+            t_ema21 = float(ema(t_df["close"], 21).iloc[-1])
+            t_bull = (t_close > t_ema21) and (t_ema9 > t_ema21)
+            t_bear = (t_close < t_ema21) and (t_ema9 < t_ema21)
+        else:
+            t_bull, t_bear = p_bull, p_bear
+
+        if p_bull and t_bull:
+            return "STRONG_BULL"
+        if p_bear and t_bear:
+            return "STRONG_BEAR"
+        return "NEUTRAL"
 
     def aggregate(self, context: MarketContext, votes: List[RobotVote]) -> TradeSignal:
         active_votes = [v for v in votes if v.available]
@@ -178,6 +212,22 @@ class ConsensusEngine:
 
         if veto_reasons:
             blocked_reasons.extend(veto_reasons)
+
+        # Higher-Timeframe Trend Alignment Guard:
+        # Block counter-trend auto-entries against a confirmed primary+trend rally/crash
+        # unless an overwhelming reversal (>= 4 robots AND >= 82% confidence) is confirmed.
+        trend_regime = self._detect_live_trend_regime(context)
+        dir_supporters = sum(
+            1 for v in active_votes if v.direction == decision and effective_weights.get(v.robot_name, 0.0) > 0.0
+        )
+        if decision == Direction.SELL and trend_regime == "STRONG_BULL" and not (dir_supporters >= 4 and final_conf >= 82.0):
+            blocked_reasons.append(
+                f"Trend Guard: Tren {context.primary_tf}/{context.trend_tf} sedang BULLISH kuat (dilarang SELL lawan arus)"
+            )
+        elif decision == Direction.BUY and trend_regime == "STRONG_BEAR" and not (dir_supporters >= 4 and final_conf >= 82.0):
+            blocked_reasons.append(
+                f"Trend Guard: Tren {context.primary_tf}/{context.trend_tf} sedang BEARISH kuat (dilarang BUY lawan arus)"
+            )
 
         # Ceiling / Floor Guard from S/R Price Action Robot:
         # Avoid chasing BUY right under unbroken Resistance or SELL right above unbroken Support

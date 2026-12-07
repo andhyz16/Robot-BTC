@@ -134,11 +134,12 @@ class SRPriceActionRobot(BaseRobot):
         )
         bear_pin = conf["upper_wick"] >= max(conf["body"] * 1.4, conf["full"] * 0.42) and conf["close"] < resistance
         strong_bear_reject = conf["is_bear"] > 0 and conf["body_ratio"] >= 0.45 and conf["close"] < resistance
+        # Require genuine rejection reversal pattern (Fakeout / Engulfing / Pin Bar) to avoid counter-trend noise
         res_rejection = (
             touched_res
             and conf["close"] < resistance
             and live_close <= resistance + break_tol
-            and (bull_trap_fakeout or bear_engulf or bear_pin or strong_bear_reject)
+            and (bull_trap_fakeout or bear_engulf or bear_pin)
         )
 
         # --- 3. SUPPORT BREAKDOWN / RETEST + BEARISH CLOSE -> SELL ---
@@ -167,11 +168,12 @@ class SRPriceActionRobot(BaseRobot):
         )
         bull_pin = conf["lower_wick"] >= max(conf["body"] * 1.4, conf["full"] * 0.42) and conf["close"] > support
         strong_bull_reject = conf["is_bull"] > 0 and conf["body_ratio"] >= 0.45 and conf["close"] > support
+        # Require genuine bounce reversal pattern (Bear-Trap / Engulfing / Pin Bar)
         sup_rejection = (
             touched_sup
             and conf["close"] > support
             and live_close >= support - break_tol
-            and (bear_trap_fakeout or bull_engulf or bull_pin or strong_bull_reject)
+            and (bear_trap_fakeout or bull_engulf or bull_pin)
         )
 
         # Volume validation scaling specifically for Bitcoin breakouts

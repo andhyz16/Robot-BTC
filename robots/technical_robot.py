@@ -36,23 +36,28 @@ class TechnicalRobot(BaseRobot):
         vwap = float(last["vwap_48"])
         atr_val = max(float(last["atr_14"]), close * 0.0005)
 
-        # 1. EMA Trend Stack (-1 .. +1)
+        # 1. EMA Trend Stack (-1 .. +1) — faster adaptation to crypto trend reversals
         ema_pts = 0.0
-        ema_pts += 0.28 if ema9 > ema21 else -0.28
-        ema_pts += 0.28 if ema21 > ema50 else -0.28
+        ema_pts += 0.32 if ema9 > ema21 else -0.32
+        ema_pts += 0.32 if ema21 > ema50 else -0.32
         ema_pts += 0.24 if close > ema50 else -0.24
-        ema_pts += 0.20 if close > ema200 else -0.20
+        ema_pts += 0.12 if close > ema200 else -0.12
+
+        adx_val = float(last["adx_14"])
+        strong_bull_stack = (ema9 > ema21 > ema50) and (adx_val >= 24.0)
+        strong_bear_stack = (ema9 < ema21 < ema50) and (adx_val >= 24.0)
 
         # 2. Rolling VWAP Institutional Anchor (-1 .. +1)
         vwap_z = (close - vwap) / atr_val
-        if 0.05 <= vwap_z <= 2.2:
-            vwap_score = min(1.0, 0.35 + 0.35 * vwap_z)
-        elif -2.2 <= vwap_z <= -0.05:
-            vwap_score = max(-1.0, -0.35 + 0.35 * vwap_z)
-        elif vwap_z > 3.2:
-            vwap_score = -0.25  # Stretched far above VWAP -> mean-reversion pullback risk
-        elif vwap_z < -3.2:
-            vwap_score = +0.25  # Stretched far below VWAP -> bounce potential
+        if 0.05 <= vwap_z <= 2.5:
+            vwap_score = min(1.0, 0.38 + 0.32 * vwap_z)
+        elif -2.5 <= vwap_z <= -0.05:
+            vwap_score = max(-1.0, -0.38 + 0.32 * vwap_z)
+        elif vwap_z > 2.5:
+            # In a raging BTC bull trend, staying far above VWAP is breakout strength, NOT a short signal
+            vwap_score = 0.35 if strong_bull_stack else 0.0
+        elif vwap_z < -2.5:
+            vwap_score = -0.35 if strong_bear_stack else 0.0
         else:
             vwap_score = float(np.clip(vwap_z * 0.3, -1.0, 1.0))
 
@@ -66,25 +71,20 @@ class TechnicalRobot(BaseRobot):
         macd_score += 0.30 if macd_h > 0 else -0.30
         macd_score += 0.20 if macd_h > prev_h else -0.20
 
-        # 4. Crypto-calibrated RSI (BTC trends run hotter than FX/Gold)
+        # 4. Crypto-calibrated RSI (do NOT fight strong BTC breakouts at RSI 73-85)
         rsi_val = float(last["rsi_14"])
-        if 53.0 <= rsi_val <= 73.0:
+        if 53.0 <= rsi_val <= 74.0:
             rsi_score = 0.72
-        elif 27.0 <= rsi_val <= 47.0:
+        elif 26.0 <= rsi_val <= 47.0:
             rsi_score = -0.72
-        elif rsi_val > 81.0:
-            rsi_score = -0.35  # Extreme overbought blow-off risk
-        elif rsi_val < 19.0:
-            rsi_score = 0.35   # Extreme oversold capitulation bounce
-        elif rsi_val > 73.0:
-            rsi_score = 0.30
-        elif rsi_val < 27.0:
-            rsi_score = -0.30
+        elif rsi_val > 74.0:
+            rsi_score = 0.35 if strong_bull_stack else 0.0
+        elif rsi_val < 26.0:
+            rsi_score = -0.35 if strong_bear_stack else 0.0
         else:
             rsi_score = (rsi_val - 50.0) / 25.0
 
         # 5. ADX & Directional Index (-1 .. +1)
-        adx_val = float(last["adx_14"])
         pdi = float(last["plus_di"])
         mdi = float(last["minus_di"])
         di_diff = (pdi - mdi) / max(pdi + mdi, 1.0)
@@ -140,9 +140,9 @@ class TechnicalRobot(BaseRobot):
 
     def analyze(self, context: MarketContext) -> RobotVote:
         tf_weights = [
-            (context.primary_tf, 0.35),
+            (context.primary_tf, 0.42),
             (context.trend_tf, 0.40),
-            (context.confirm_tf, 0.25),
+            (context.confirm_tf, 0.18),
         ]
 
         weighted_sum = 0.0

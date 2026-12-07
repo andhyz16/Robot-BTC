@@ -7,7 +7,7 @@ from typing import Dict, List, Tuple
 import numpy as np
 import pandas as pd
 
-from core.indicators import atr, nearest_psychological_level
+from core.indicators import adx, atr, nearest_psychological_level
 from core.models import MarketContext, RobotVote
 from robots.base import BaseRobot
 
@@ -110,14 +110,18 @@ class SMCLiquidityRobot(BaseRobot):
         last_close = float(window["close"].iloc[-1])
         pos_pct = ((last_close - rng_low) / max(rng_high - rng_low, 1e-6)) * 100.0
 
+        # Do NOT emit counter-trend DEEP_PREMIUM SELL / DEEP_DISCOUNT BUY during a strong breakout trend
+        adx_val = float(adx(df, 14)[0].iloc[-1]) if len(df) >= 20 else 20.0
+        damp = 0.25 if adx_val >= 26.0 else 1.0
+
         if pos_pct <= 32.0:
-            return +0.55, round(pos_pct, 1), "DEEP_DISCOUNT"
+            return +0.55 * damp, round(pos_pct, 1), "DEEP_DISCOUNT"
         if pos_pct >= 68.0:
-            return -0.55, round(pos_pct, 1), "DEEP_PREMIUM"
+            return -0.55 * damp, round(pos_pct, 1), "DEEP_PREMIUM"
         if pos_pct <= 45.0:
-            return +0.20, round(pos_pct, 1), "DISCOUNT"
+            return +0.20 * damp, round(pos_pct, 1), "DISCOUNT"
         if pos_pct >= 55.0:
-            return -0.20, round(pos_pct, 1), "PREMIUM"
+            return -0.20 * damp, round(pos_pct, 1), "PREMIUM"
         return 0.0, round(pos_pct, 1), "EQUILIBRIUM"
 
     def analyze(self, context: MarketContext) -> RobotVote:

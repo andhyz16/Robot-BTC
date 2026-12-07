@@ -153,7 +153,14 @@ class CryptoMacroRobot(BaseRobot):
         assets_meta: Dict[str, Any] = {}
         notes: List[str] = []
 
+        # On weekends (Sat/Sun UTC), TradFi markets (NDX/DXY/VIX/GOLD) are closed/frozen on Friday's close.
+        # Only score live 24/7 ETH on weekends so stale Friday bearish candles don't bias BTC all weekend!
+        is_weekend = context.timestamp_utc.weekday() >= 5
+        tradfi_assets = {"NDX", "DXY", "VIX", "GOLD"}
+
         for asset, (btc_sign, weight) in BTC_CORRELATION_CONFIG.items():
+            if is_weekend and asset in tradfi_assets:
+                continue
             df = context.intermarket.get(asset)
             if df is None or len(df) < 20:
                 continue

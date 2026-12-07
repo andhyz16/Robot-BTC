@@ -53,8 +53,9 @@ input bool                InpRespectPyGate    = true;    // Hormati filter Fundi
 input bool                InpOnlyBuy          = false;   // Hanya izinkan BUY (Long)
 input bool                InpOnlySell         = false;   // Hanya izinkan SELL (Short)
 input double              InpMaxSpreadUsd     = 80.0;    // Maksimal spread BTCUSD dalam USD (misal $80)
-input int                 InpMaxOpenPositions = 1;       // Maksimal posisi aktif bersamaan
-input bool                InpCloseOnOpposite  = false;   // Tutup posisi jika muncul sinyal berlawanan kuat
+input int                 InpMaxOpenPositions  = 1;       // Maksimal posisi aktif bersamaan
+input int                 InpSlCooldownMinutes = 45;      // Jeda (menit) sebelum entry arah SAMA pasca-SL (anti-revenge)
+input bool                InpCloseOnOpposite   = false;   // Tutup posisi jika muncul sinyal berlawanan kuat
 input bool                InpAllowWeekend     = true;    // Izinkan auto-trade Sabtu-Minggu (24/7)
 
 input group "=== 3. Take Profit & Stop Loss (Mode Dinamis ATR atau Fixed USD) ==="
@@ -476,6 +477,57 @@ bool IsWeekendUtc()
    return (dt.day_of_week == 0 || dt.day_of_week == 6);
 }
 
+bool IsInSameDirectionSlCooldown(const string incomingDecision, int &remainingMin)
+{
+   remainingMin = 0;
+   if(InpSlCooldownMinutes <= 0) return false;
+
+   datetime nowServer = TimeCurrent();
+   datetime lookback  = nowServer - (InpSlCooldownMinutes * 60) - 60;
+   if(!HistorySelect(lookback, nowServer + 60)) return false;
+
+   int deals = HistoryDealsTotal();
+   datetime latestLossTime = 0;
+   string latestLossDir = "";
+
+   for(int i = 0; i < deals; i++)
+   {
+      ulong dealTicket = HistoryDealGetTicket(i);
+      if(dealTicket == 0) continue;
+      if(HistoryDealGetString(dealTicket, DEAL_SYMBOL) != _Symbol) continue;
+      if((ulong)HistoryDealGetInteger(dealTicket, DEAL_MAGIC) != InpMagicNumber) continue;
+
+      long entryType = HistoryDealGetInteger(dealTicket, DEAL_ENTRY);
+      if(entryType != DEAL_ENTRY_OUT && entryType != DEAL_ENTRY_INOUT) continue;
+
+      double pnl = HistoryDealGetDouble(dealTicket, DEAL_PROFIT)
+                 + HistoryDealGetDouble(dealTicket, DEAL_SWAP)
+                 + HistoryDealGetDouble(dealTicket, DEAL_COMMISSION);
+      if(pnl >= 0.0) continue;
+
+      datetime dTime = (datetime)HistoryDealGetInteger(dealTicket, DEAL_TIME);
+      if(dTime >= latestLossTime)
+      {
+         latestLossTime = dTime;
+         // Closing deal type is opposite of original position direction
+         long dType = HistoryDealGetInteger(dealTicket, DEAL_TYPE);
+         latestLossDir = (dType == DEAL_TYPE_BUY) ? "SELL" : "BUY";
+      }
+   }
+
+   if(latestLossTime > 0 && latestLossDir == incomingDecision)
+   {
+      long elapsedSec = (long)(nowServer - latestLossTime);
+      long coolSec    = (long)InpSlCooldownMinutes * 60;
+      if(elapsedSec >= 0 && elapsedSec < coolSec)
+      {
+         remainingMin = (int)((coolSec - elapsedSec + 59) / 60);
+         return true;
+      }
+   }
+   return false;
+}
+
 //+------------------------------------------------------------------+
 //| Active Position Management in USD: BE, Trailing & TP Runner      |
 //+------------------------------------------------------------------+
@@ -704,6 +756,13 @@ void ProcessSignalExecution()
    if(todayPnL <= -maxLossMoney)
    {
       g_lastStatusMsg = StringFormat("Batas Rugi Harian tercapai (%.2f USD)", todayPnL);
+      return;
+   }
+
+   int coolMinLeft = 0;
+   if(IsInSameDirectionSlCooldown(g_sig.decision, coolMinLeft))
+   {
+      g_lastStatusMsg = StringFormat("Cooldown pasca-SL %s (%dm lagi / tunggu ganti arah)", g_sig.decision, coolMinLeft);
       return;
    }
 

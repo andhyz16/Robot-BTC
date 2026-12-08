@@ -97,21 +97,41 @@ class NeuralNetworkRobot(BaseRobot):
 
         nn_probs, mc_uncertainty = self._model.predict_with_uncertainty(x_seq_t, x_tab_t, mc_passes=12)
 
-        w_nn = float(self._ckpt.get("blend_nn_weight", 0.55))
+        w_nn = float(self._ckpt.get("blend_nn_weight", 0.50))
+        w_gbdt = float(self._ckpt.get("blend_gbdt_weight", round(1.0 - w_nn, 2)))
+        w_lin = float(self._ckpt.get("blend_linear_weight", 0.0))
+        linear_clf = self._ckpt.get("_linear_model")
         gbdt_probs_dict = None
+        linear_probs_dict = None
         model_disagreement = 0.0
 
         if self._gbdt is not None:
             gbdt_x = build_gbdt_features_from_sequences(x_seq_np, x_tab_np)
             gbdt_probs = _align_proba_3class(self._gbdt.predict_proba(gbdt_x), self._gbdt.classes_)[0]
-            ens_probs = w_nn * nn_probs + (1.0 - w_nn) * gbdt_probs
-            model_disagreement = float(np.abs(nn_probs - gbdt_probs).mean())
             gbdt_probs_dict = {
                 "sell": round(float(gbdt_probs[0]), 4),
                 "neutral": round(float(gbdt_probs[1]), 4),
                 "buy": round(float(gbdt_probs[2]), 4),
             }
-            engine_label = "AI Ensemble (PyTorch+GBDT)"
+            if linear_clf is not None and w_lin > 0.0:
+                lin_classes = linear_clf.named_steps["logisticregression"].classes_
+                lin_probs = _align_proba_3class(linear_clf.predict_proba(gbdt_x), lin_classes)[0]
+                w_tot = max(w_nn + w_gbdt + w_lin, 1e-6)
+                ens_probs = (w_nn * nn_probs + w_gbdt * gbdt_probs + w_lin * lin_probs) / w_tot
+                model_disagreement = float(
+                    (np.abs(nn_probs - gbdt_probs).mean() + np.abs(nn_probs - lin_probs).mean()) * 0.5
+                )
+                linear_probs_dict = {
+                    "sell": round(float(lin_probs[0]), 4),
+                    "neutral": round(float(lin_probs[1]), 4),
+                    "buy": round(float(lin_probs[2]), 4),
+                }
+                engine_label = "AI 3-Model (NN+GBDT+Lin)"
+            else:
+                w_tot = max(w_nn + w_gbdt, 1e-6)
+                ens_probs = (w_nn * nn_probs + w_gbdt * gbdt_probs) / w_tot
+                model_disagreement = float(np.abs(nn_probs - gbdt_probs).mean())
+                engine_label = "AI Ensemble (PyTorch+GBDT)"
         else:
             ens_probs = nn_probs
             engine_label = "PyTorch HybridBTCNet"
@@ -172,6 +192,7 @@ class NeuralNetworkRobot(BaseRobot):
                     "buy": round(float(nn_probs[2]), 4),
                 },
                 "gbdt_probs": gbdt_probs_dict,
+                "linear_probs": linear_probs_dict,
                 "blend_nn_weight": w_nn,
                 "mc_uncertainty": round(mc_uncertainty, 4),
                 "model_disagreement": round(model_disagreement, 4),

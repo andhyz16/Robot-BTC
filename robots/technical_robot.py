@@ -91,18 +91,25 @@ class TechnicalRobot(BaseRobot):
         trend_amp = min(1.0, max(0.35, adx_val / 28.0))
         adx_score = float(np.clip(di_diff * 1.45 * trend_amp, -1.0, 1.0))
 
-        # 6. Volume-confirmed Breakout / Stochastic + Bollinger
+        # 6. Volume-confirmed Breakout, OBV Flow & Stochastic
         vol_ratio = float(last["vol_ratio"])
         body_ratio = float(last["body_ratio"])
         stoch_k = float(last["stoch_k"])
         stoch_d = float(last["stoch_d"])
+        signed_vol = np.sign(enriched["close"].diff().fillna(0.0)) * enriched["volume"]
+        obv_fast = signed_vol.rolling(8, min_periods=1).sum().iloc[-1]
+        obv_slow = signed_vol.rolling(24, min_periods=1).sum().iloc[-1]
         osc_score = 0.0
         if stoch_k > stoch_d and stoch_k < 85.0:
-            osc_score += 0.45
+            osc_score += 0.35
         elif stoch_k < stoch_d and stoch_k > 15.0:
-            osc_score -= 0.45
+            osc_score -= 0.35
+        if obv_fast > 0 and obv_slow > 0:
+            osc_score += 0.25
+        elif obv_fast < 0 and obv_slow < 0:
+            osc_score -= 0.25
         if vol_ratio >= 1.35 and abs(body_ratio) >= 0.45:
-            osc_score += 0.45 if body_ratio > 0 else -0.45
+            osc_score += 0.40 if body_ratio > 0 else -0.40
         osc_score = float(np.clip(osc_score, -1.0, 1.0))
 
         # 7. Market Structure & Candlestick Pattern

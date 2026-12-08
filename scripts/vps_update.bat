@@ -24,6 +24,11 @@ for /d %%D in ("%APPDATA%\MetaQuotes\Terminal\*") do (
     )
 )
 
+REM Otomatis sinkronkan batas Sniper 70%+ di .env tanpa menyentuh token Telegram / MT5_TERMINAL_PATH
+if exist ".env" (
+    .venv\Scripts\python.exe scripts\apply_v6_env.py
+)
+
 echo.
-echo Update selesai! Silakan restart scripts\vps_run_watchdog.bat (dan re-compile EA jika ada perubahan .mq5).
+echo Update selesai! Silakan compile EA di MT5 (klik Reset lalu OK di Inputs EA) dan jalankan scripts\vps_run_watchdog.bat!
 pause

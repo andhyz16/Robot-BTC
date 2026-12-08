@@ -287,7 +287,7 @@ class BitcoinTradingOrchestrator:
         def _worker() -> None:
             self._train_state = {"running": True, "error": None, "last_result": None}
             try:
-                res = self.train_model(bars=4500, epochs=28, offline_demo=offline_demo)
+                res = self.train_model(bars=5000, epochs=28, offline_demo=offline_demo)
                 self._train_state = {"running": False, "error": None, "last_result": res}
                 self.run_single_scan(offline_demo=offline_demo, notify=False)
                 if callable(on_complete):

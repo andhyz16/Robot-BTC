@@ -124,7 +124,9 @@ def test_pytorch_btc_nn_training_inference_and_backtest(tmp_path: Path) -> None:
     assert metrics["train_samples"] > 100
     assert metrics["val_samples"] > 20
     assert "gbdt_directional_accuracy_pct" in metrics
+    assert "linear_directional_accuracy_pct" in metrics
     assert "blend_nn_weight" in metrics
+    assert "blend_linear_weight" in metrics
 
     bt = backtest_neural_network(df=df, model_path=cfg.nn_model_path, min_prob=0.38, min_margin=0.05)
     assert bt["mode"] == "AI_ENSEMBLE"
@@ -583,3 +585,83 @@ def test_trend_guard_blocks_counter_trend_sell_and_weekend_skips_tradfi(tmp_path
     assert m_vote.available is True
     assets_used = set((m_vote.details or {}).get("assets", {}).keys())
     assert assets_used == {"ETH"}
+
+
+def test_v6_sniper_70_gates_and_adaptive_auditor_weighting(tmp_path: Path) -> None:
+    import numpy as np
+
+    cfg = _make_test_config(tmp_path)
+    cfg.auto_trade_min_confidence = 70.0
+    cfg.min_sniper_robots = 3
+    cfg.min_sniper_adx = 16.0
+    cfg.adaptive_auditor_weighting = True
+
+    provider = MarketDataProvider(cfg)
+    ctx = provider.get_market_context(bars=120, offline_demo=True)
+
+    # Create a clean trending bull series (high ADX, normal last candle -> no chasing spike)
+    for tf in (cfg.primary_tf, cfg.trend_tf):
+        df = ctx.candles[tf].copy()
+        trend_prices = np.linspace(44000.0, 47600.0, len(df))
+        df["open"] = trend_prices - 35.0
+        df["close"] = trend_prices
+        df["high"] = trend_prices + 55.0
+        df["low"] = trend_prices - 55.0
+        ctx.candles[tf] = df
+    ctx.bid = 47600.0
+    ctx.ask = 47630.0
+
+    engine = ConsensusEngine(cfg)
+
+    # Case 1: Only 2 robots agree BUY -> blocked by Sniper Quorum (< 3 robots)
+    two_votes = [
+        RobotVote("technical", "Tech", Direction.BUY, 0.80, 0.08, 0.12, 80.0, 0.72, True, False, "", "Bull"),
+        RobotVote("neural_network", "AI", Direction.BUY, 0.78, 0.10, 0.12, 78.0, 0.68, True, False, "", "AI Buy"),
+    ]
+    s_quorum = engine.aggregate(ctx, two_votes)
+    assert s_quorum.decision == Direction.BUY
+    assert s_quorum.auto_trade_allowed is False
+    assert "Sniper Quorum" in s_quorum.blocked_reason
+
+    # Case 2: 3 robots agree BUY (>= 70%) + clean trend + Auditor live boost -> auto_trade_allowed = True!
+    three_votes = [
+        RobotVote("technical", "Tech", Direction.BUY, 0.82, 0.08, 0.10, 82.0, 0.75, True, False, "", "Bull"),
+        RobotVote("neural_network", "AI", Direction.BUY, 0.78, 0.10, 0.12, 78.0, 0.68, True, False, "", "AI Buy"),
+        RobotVote("sr_price_action", "S/R", Direction.BUY, 0.84, 0.06, 0.10, 84.0, 0.85, True, False, "", "Breakout"),
+        RobotVote(
+            "performance_auditor",
+            "Audit",
+            Direction.WAIT,
+            0.08,
+            0.08,
+            0.84,
+            84.0,
+            0.0,
+            True,
+            False,
+            "",
+            "Live audit",
+            details={
+                "evaluated_signals": 25,
+                "per_robot": {
+                    "neural_network": {"hits": 18, "total": 20, "accuracy_pct": 90.0},
+                    "technical": {"hits": 14, "total": 20, "accuracy_pct": 70.0},
+                },
+            },
+        ),
+    ]
+    s_ok = engine.aggregate(ctx, three_votes)
+    assert s_ok.decision == Direction.BUY
+    assert s_ok.final_confidence >= 70.0
+    assert s_ok.auto_trade_allowed is True
+
+    # Case 3: Anti-Chasing blocks entry right after a giant > 2.4x ATR exhaustion candle
+    df_spike = ctx.candles[cfg.primary_tf].copy()
+    df_spike.iloc[-2, df_spike.columns.get_loc("open")] = 47200.0
+    df_spike.iloc[-2, df_spike.columns.get_loc("low")] = 47180.0
+    df_spike.iloc[-2, df_spike.columns.get_loc("high")] = 48150.0
+    df_spike.iloc[-2, df_spike.columns.get_loc("close")] = 48100.0
+    ctx.candles[cfg.primary_tf] = df_spike
+    s_chase = engine.aggregate(ctx, three_votes)
+    assert s_chase.auto_trade_allowed is False
+    assert "Anti-Chasing" in s_chase.blocked_reason

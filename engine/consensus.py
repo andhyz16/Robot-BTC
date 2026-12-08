@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import Dict, List, Optional
+
+import numpy as np
 
 from config import TradingConfig
-from core.indicators import ema, rolling_vwap
+from core.indicators import adx, atr, ema, rolling_vwap
 from core.models import Direction, MarketContext, RobotVote, TradeSignal
 from engine.risk_manager import RiskManager
 
@@ -84,6 +86,31 @@ class ConsensusEngine:
             return "STRONG_BEAR"
         return "NEUTRAL"
 
+    def _extract_auditor_multipliers(self, votes: List[RobotVote]) -> Dict[str, float]:
+        """
+        Adaptive Self-Learning Weighting: when PerformanceAuditorRobot has >= 15 live
+        evaluated signals, gently boost accurate robots (up to 1.30x) and trim lagging
+        robots (down to 0.75x) using a 35% Bayesian blend.
+        """
+        if not getattr(self.config, "adaptive_auditor_weighting", True):
+            return {}
+        for v in votes:
+            if v.robot_name == "performance_auditor" and v.details:
+                eval_n = int(v.details.get("evaluated_signals", 0))
+                per_robot = v.details.get("per_robot") or {}
+                if eval_n < 15 or not isinstance(per_robot, dict):
+                    return {}
+                mults: Dict[str, float] = {}
+                for rname, st in per_robot.items():
+                    if not isinstance(st, dict) or int(st.get("total", 0)) < 5:
+                        continue
+                    acc = float(st.get("accuracy_pct", 50.0))
+                    raw = float(np.clip(0.75 + (acc / 100.0) * 0.55, 0.75, 1.30))
+                    # Gentle 35% blend toward observed accuracy so weights stay stable
+                    mults[str(rname)] = round(0.65 + 0.35 * raw, 3)
+                return mults
+        return {}
+
     def aggregate(self, context: MarketContext, votes: List[RobotVote]) -> TradeSignal:
         active_votes = [v for v in votes if v.available]
         veto_reasons = [v.veto_reason for v in votes if v.veto_trade and v.veto_reason]
@@ -116,6 +143,7 @@ class ConsensusEngine:
             )
 
         effective_weights = {}
+        auditor_mults = self._extract_auditor_multipliers(votes)
         has_any_directional = any(v.direction in (Direction.BUY, Direction.SELL) for v in active_votes)
 
         for v in active_votes:
@@ -123,13 +151,14 @@ class ConsensusEngine:
             if base_w <= 0.0:
                 effective_weights[v.robot_name] = 0.0
                 continue
+            adaptive_mult = auditor_mults.get(v.robot_name, 1.0)
             is_abstaining_event = (
                 has_any_directional
                 and v.robot_name in EVENT_DRIVEN_ROBOTS
                 and v.direction == Direction.WAIT
                 and abs(v.score) < 0.16
             )
-            effective_weights[v.robot_name] = base_w * (0.22 if is_abstaining_event else 1.0)
+            effective_weights[v.robot_name] = base_w * adaptive_mult * (0.22 if is_abstaining_event else 1.0)
 
         w_sum = sum(effective_weights.values()) or 1.0
 
@@ -242,6 +271,54 @@ class ConsensusEngine:
                     sup_lvl = v.details.get("support", 0)
                     blocked_reasons.append(
                         f"S/R Guard: Harga tepat di atas Support ${sup_lvl:,.0f} (tunggu breakdown close)"
+                    )
+
+        if decision in (Direction.BUY, Direction.SELL):
+            # Sniper Gate 1: Minimum Quorum of Aligned Robots (e.g. >= 3 robots agree)
+            min_quorum = int(getattr(self.config, "min_sniper_robots", 3))
+            if dir_supporters < min_quorum:
+                blocked_reasons.append(
+                    f"Sniper Quorum: Baru {dir_supporters} robot kompak {decision.value} (butuh >= {min_quorum} robot)"
+                )
+
+            # Sniper Gate 2: Zero Core Opposition (Technical & AI must not actively oppose)
+            opposite_dir = Direction.SELL if decision == Direction.BUY else Direction.BUY
+            for v in active_votes:
+                if v.robot_name in ("technical", "neural_network") and v.direction == opposite_dir:
+                    blocked_reasons.append(
+                        f"Sniper Core Guard: {v.display_name} masih berlawanan ({v.direction.value})"
+                    )
+
+            # Sniper Gate 3 & 4: ADX Dead-Market Filter & Anti-Chasing Exhaustion Guard
+            p_df = context.candles.get(context.primary_tf)
+            if p_df is not None and len(p_df) >= 25:
+                adx_now = float(adx(p_df, 14)[0].iloc[-1])
+                atr_now = max(float(atr(p_df, 14).iloc[-1]), 1e-6)
+                min_adx = float(getattr(self.config, "min_sniper_adx", 16.0))
+
+                has_vol_sr_breakout = any(
+                    v.robot_name == "sr_price_action"
+                    and v.direction == decision
+                    and v.details
+                    and "BREAK" in str(v.details.get("setup", ""))
+                    and float(v.details.get("conf_vol_ratio", 0.0)) >= 1.25
+                    for v in active_votes
+                )
+                if adx_now < min_adx and not has_vol_sr_breakout:
+                    blocked_reasons.append(
+                        f"Sniper Sideways Filter: ADX {adx_now:.1f} < {min_adx:.0f} (pasar datar, tunggu breakout)"
+                    )
+
+                # Anti-Chasing: avoid entering right after a giant > 2.4x ATR exhaustion spike candle
+                prev_bar = p_df.iloc[-2]
+                prev_body = float(prev_bar["close"]) - float(prev_bar["open"])
+                prev_range = float(prev_bar["high"]) - float(prev_bar["low"])
+                same_dir_spike = (decision == Direction.BUY and prev_body > 0) or (
+                    decision == Direction.SELL and prev_body < 0
+                )
+                if same_dir_spike and prev_range > 2.4 * atr_now:
+                    blocked_reasons.append(
+                        f"Anti-Chasing: Candle penutupan terlalu panjang ({prev_range / atr_now:.1f}x ATR), tunggu pullback"
                     )
 
         if decision in (Direction.BUY, Direction.SELL) and risk_levels is not None:

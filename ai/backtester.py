@@ -53,7 +53,17 @@ def backtest_neural_network(
     if gbdt is not None:
         gbdt_x = build_gbdt_features_from_sequences(x_seq_ev, x_tab_ev)
         gbdt_probs = _align_proba_3class(gbdt.predict_proba(gbdt_x), gbdt.classes_)
-        probs = w_nn * nn_probs + (1.0 - w_nn) * gbdt_probs
+        w_gbdt = float(ckpt.get("blend_gbdt_weight", round(1.0 - w_nn, 2)))
+        w_lin = float(ckpt.get("blend_linear_weight", 0.0))
+        linear_clf = ckpt.get("_linear_model")
+        if linear_clf is not None and w_lin > 0.0:
+            lin_classes = linear_clf.named_steps["logisticregression"].classes_
+            lin_probs = _align_proba_3class(linear_clf.predict_proba(gbdt_x), lin_classes)
+            w_tot = max(w_nn + w_gbdt + w_lin, 1e-6)
+            probs = (w_nn * nn_probs + w_gbdt * gbdt_probs + w_lin * lin_probs) / w_tot
+        else:
+            w_tot = max(w_nn + w_gbdt, 1e-6)
+            probs = (w_nn * nn_probs + w_gbdt * gbdt_probs) / w_tot
     else:
         probs = nn_probs
 

@@ -48,8 +48,8 @@ input int                 InpPollSeconds      = 5;       // Interval cek sinyal 
 input int                 InpMaxSignalAgeSec  = 900;     // Abaikan sinyal lebih tua dari 15 menit
 
 input group "=== 2. Filter Keyakinan, Arah, Spread (USD) & Weekend ==="
-input double              InpMinConfidence    = 62.0;    // Keyakinan minimal (%) untuk Auto-Trade
-input bool                InpRespectPyGate    = true;    // Hormati filter Funding/News/Flash-Vol dari Python
+input double              InpMinConfidence     = 70.0;    // Sniper Mode: Keyakinan minimal (%) untuk Auto-Trade
+input bool                InpRespectPyGate     = true;    // Hormati filter Sniper/Trend/S&R/News dari Python
 input bool                InpOnlyBuy          = false;   // Hanya izinkan BUY (Long)
 input bool                InpOnlySell         = false;   // Hanya izinkan SELL (Short)
 input double              InpMaxSpreadUsd     = 80.0;    // Maksimal spread BTCUSD dalam USD (misal $80)
@@ -64,16 +64,20 @@ input ENUM_TP_TARGET      InpTpTarget         = TP_TARGET_2; // Target TP jika m
 input double              InpTakeProfitUsd    = 900.0;   // TakeProfit Fixed USD (jika SLTP_FIXED_USD)
 input double              InpStopLossUsd      = 550.0;   // StopLoss Fixed USD (jika SLTP_FIXED_USD)
 
-input group "=== 4. Manajemen Risiko & Lot (Skala Dinamis Volatilitas BTC) ==="
-input bool                InpUseRiskSizing    = true;    // Hitung lot otomatis berbasis % risiko SL (mengikuti saldo!)
-input double              InpRiskPercent      = 1.5;     // Risiko per trade (% dari Balance)
-input bool                InpApplyVolScale    = true;    // Perkecil lot otomatis saat volatilitas tinggi/weekend
-input double              InpFixedLot         = 0.01;    // Lot tetap jika Risk Sizing = false
-input double              InpMaxLot           = 0.20;    // Batas maksimal lot pengaman (naikkan seiring saldo membesar)
-input double              InpMaxDailyLossPct  = 5.0;     // Stop Auto-Trade jika rugi harian >= % ini
+input group "=== 4. Manajemen Risiko & Lot (Sniper Auto-Lot 2.5% + Skala Volatilitas) ==="
+input bool                InpUseRiskSizing     = true;    // Hitung lot otomatis berbasis % risiko SL (mengikuti saldo!)
+input double              InpRiskPercent       = 2.5;     // Risiko per trade Sniper (% dari Balance -> ~0.03-0.04 lot di 1k USC)
+input bool                InpApplyVolScale     = true;    // Perkecil lot otomatis saat volatilitas tinggi/weekend
+input double              InpFixedLot          = 0.02;    // Lot tetap jika Risk Sizing = false
+input double              InpMaxLot            = 0.30;    // Batas maksimal lot pengaman (otomatis membesar seiring saldo)
+input double              InpMaxDailyLossPct   = 6.0;     // Rem darurat: Stop Auto-Trade jika rugi harian >= % ini
 
-input group "=== 5. Breakeven, Trailing & TP Runner (Anti-Wick BTC dalam USD & % TP) ==="
-input bool                InpUseBreakeven     = true;    // Pindahkan SL ke Breakeven saat profit sudah jauh
+input group "=== 5. Partial TP1, Breakeven, Trailing & TP Runner (Anti-Wick BTC) ==="
+input bool                InpUsePartialTp1     = true;    // Tutup sebagian lot saat TP1 tercapai (amankan profit tunai!)
+input double              InpPartialClosePct   = 40.0;    // Persentase lot ditutup saat TP1 (misal 40% dari 0.03-0.05 lot)
+input double              InpPartialTriggerPct = 58.0;    // Pemicu Partial TP1 (% dari jarak TP utama, ~TP1 1:1.2)
+input double              InpPartialBeLockUsd  = 120.0;   // Kunci SL sisa lot ke profit ($) setelah Partial TP1 sukses
+input bool                InpUseBreakeven      = true;    // Pindahkan SL ke Breakeven saat profit sudah jauh
 input double              InpBeTriggerPctOfTp = 65.0;    // Aktifkan BE setelah profit mencapai % jarak TP (0 = pakai USD)
 input double              InpBeTriggerUsd     = 650.0;   // Minimal profit ($) untuk BE (juga batas bawah jika pakai % TP)
 input double              InpBeLockUsd        = 150.0;   // Kunci profit ($) saat BE aktif (jauh dari noise spread!)
@@ -101,6 +105,7 @@ string g_lastChannelUsed    = "NONE";
 string g_lastStatusMsg      = "Menunggu sinyal BTC dari Python...";
 ulong  g_lastExtTicket      = 0;
 int    g_lastExtCount       = 0;
+ulong  g_lastPartialTicket  = 0;
 
 struct SignalData
 {
@@ -533,12 +538,15 @@ bool IsInSameDirectionSlCooldown(const string incomingDecision, int &remainingMi
 //+------------------------------------------------------------------+
 void ManageOpenPositions()
 {
-   if(!InpUseBreakeven && !InpUseTrailingStop && !InpUseTpExtension) return;
+   if(!InpUsePartialTp1 && !InpUseBreakeven && !InpUseTrailingStop && !InpUseTpExtension) return;
 
    double point      = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
    int    digits     = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
    double bid        = SymbolInfoDouble(_Symbol, SYMBOL_BID);
    double ask        = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double minLot     = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double lotStep    = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   if(lotStep <= 0.0) lotStep = 0.01;
    double minStep    = MathMax(point, InpTrailStepUsd);
    double brokerStop = MathMax(10.0, (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) + 5.0) * point;
 
@@ -549,12 +557,13 @@ void ManageOpenPositions()
       if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
       if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagicNumber) continue;
 
-      long   ptype = PositionGetInteger(POSITION_TYPE);
-      double openP = PositionGetDouble(POSITION_PRICE_OPEN);
-      double curSL = PositionGetDouble(POSITION_SL);
-      double curTP = PositionGetDouble(POSITION_TP);
-      double newSL = curSL;
-      double newTP = curTP;
+      long   ptype  = PositionGetInteger(POSITION_TYPE);
+      double openP  = PositionGetDouble(POSITION_PRICE_OPEN);
+      double curVol = PositionGetDouble(POSITION_VOLUME);
+      double curSL  = PositionGetDouble(POSITION_SL);
+      double curTP  = PositionGetDouble(POSITION_TP);
+      double newSL  = curSL;
+      double newTP  = curTP;
       bool   tpExtended = false;
 
       if(ticket != g_lastExtTicket)
@@ -567,6 +576,32 @@ void ManageOpenPositions()
       {
          double profitUsd = bid - openP;
          double tpDistUsd = (curTP > openP) ? (curTP - openP) : 0.0;
+
+         // Partial TP1 Profit Banking + Risk-Free Lock on remaining lot
+         if(InpUsePartialTp1 && ticket != g_lastPartialTicket && tpDistUsd > 0.0 &&
+            profitUsd >= tpDistUsd * (InpPartialTriggerPct / 100.0))
+         {
+            double rawClose = curVol * (InpPartialClosePct / 100.0);
+            double closeVol = NormalizeDouble(MathFloor(rawClose / lotStep) * lotStep, 2);
+            if(closeVol < minLot) closeVol = minLot;
+            if(curVol - closeVol >= minLot)
+            {
+               if(g_trade.PositionClosePartial(ticket, closeVol))
+               {
+                  g_lastPartialTicket = ticket;
+                  double lockSL = NormalizeDouble(openP + InpPartialBeLockUsd, digits);
+                  if(lockSL < bid - brokerStop && (curSL == 0.0 || lockSL > curSL))
+                     g_trade.PositionModify(ticket, lockSL, curTP);
+                  g_lastStatusMsg = StringFormat("PARTIAL TP1: Tutup %.2f lot | Sisa BE +$%.0f", closeVol, InpPartialBeLockUsd);
+                  Print(g_lastStatusMsg);
+                  continue;
+               }
+            }
+            else
+            {
+               g_lastPartialTicket = ticket;
+            }
+         }
          double effBeTrigger = InpBeTriggerUsd;
          if(InpBeTriggerPctOfTp > 0.0 && tpDistUsd > 0.0)
             effBeTrigger = MathMax(InpBeTriggerUsd, tpDistUsd * (InpBeTriggerPctOfTp / 100.0));
@@ -620,6 +655,32 @@ void ManageOpenPositions()
       {
          double profitUsd = openP - ask;
          double tpDistUsd = (curTP > 0.0 && curTP < openP) ? (openP - curTP) : 0.0;
+
+         // Partial TP1 Profit Banking + Risk-Free Lock on remaining lot
+         if(InpUsePartialTp1 && ticket != g_lastPartialTicket && tpDistUsd > 0.0 &&
+            profitUsd >= tpDistUsd * (InpPartialTriggerPct / 100.0))
+         {
+            double rawClose = curVol * (InpPartialClosePct / 100.0);
+            double closeVol = NormalizeDouble(MathFloor(rawClose / lotStep) * lotStep, 2);
+            if(closeVol < minLot) closeVol = minLot;
+            if(curVol - closeVol >= minLot)
+            {
+               if(g_trade.PositionClosePartial(ticket, closeVol))
+               {
+                  g_lastPartialTicket = ticket;
+                  double lockSL = NormalizeDouble(openP - InpPartialBeLockUsd, digits);
+                  if(lockSL > ask + brokerStop && (curSL == 0.0 || lockSL < curSL))
+                     g_trade.PositionModify(ticket, lockSL, curTP);
+                  g_lastStatusMsg = StringFormat("PARTIAL TP1: Tutup %.2f lot | Sisa BE +$%.0f", closeVol, InpPartialBeLockUsd);
+                  Print(g_lastStatusMsg);
+                  continue;
+               }
+            }
+            else
+            {
+               g_lastPartialTicket = ticket;
+            }
+         }
          double effBeTrigger = InpBeTriggerUsd;
          if(InpBeTriggerPctOfTp > 0.0 && tpDistUsd > 0.0)
             effBeTrigger = MathMax(InpBeTriggerUsd, tpDistUsd * (InpBeTriggerPctOfTp / 100.0));

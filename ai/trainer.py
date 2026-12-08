@@ -11,7 +11,10 @@ import joblib
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import log_loss
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
@@ -43,6 +46,10 @@ def _compute_class_weights(y: np.ndarray, num_classes: int = 3) -> torch.Tensor:
 
 def _gbdt_sidecar_path(model_path: Path) -> Path:
     return model_path.with_name(model_path.stem + "_gbdt.joblib")
+
+
+def _linear_sidecar_path(model_path: Path) -> Path:
+    return model_path.with_name(model_path.stem + "_linear.joblib")
 
 
 def _align_proba_3class(probs: np.ndarray, classes: np.ndarray) -> np.ndarray:
@@ -225,24 +232,39 @@ def train_bitcoin_neural_network(
     gbdt.fit(gbdt_tr_x, y_tr, sample_weight=sample_w)
     gbdt_va_probs = _align_proba_3class(gbdt.predict_proba(gbdt_va_x), gbdt.classes_)
 
-    # Optimize blend weight on validation log-loss
-    best_w_nn = 0.55
-    best_ens_ll = float("inf")
-    for candidate_w in (0.30, 0.40, 0.50, 0.55, 0.65, 0.75):
-        blended = candidate_w * nn_va_probs + (1.0 - candidate_w) * gbdt_va_probs
-        try:
-            ll = float(log_loss(y_va, blended, labels=[0, 1, 2]))
-        except Exception:
-            ll = float("inf")
-        if ll < best_ens_ll:
-            best_ens_ll = ll
-            best_w_nn = candidate_w
+    # Model 3: L2-Regularized Calibrated Linear Anchor (reduces tree/NN overconfidence)
+    linear_clf = make_pipeline(
+        StandardScaler(),
+        LogisticRegression(C=0.25, max_iter=500, random_state=seed),
+    )
+    linear_clf.fit(gbdt_tr_x, y_tr, logisticregression__sample_weight=sample_w)
+    lin_classes = linear_clf.named_steps["logisticregression"].classes_
+    lin_va_probs = _align_proba_3class(linear_clf.predict_proba(gbdt_va_x), lin_classes)
 
-    ens_va_probs = best_w_nn * nn_va_probs + (1.0 - best_w_nn) * gbdt_va_probs
+    # Optimize 3-model simplex blend weights (w_nn, w_gbdt, w_lin) on validation log-loss
+    best_weights = (0.50, 0.35, 0.15)
+    best_ens_ll = float("inf")
+    for w_nn in (0.30, 0.40, 0.50, 0.60):
+        for w_lin in (0.10, 0.15, 0.20, 0.25):
+            w_gbdt = round(1.0 - w_nn - w_lin, 2)
+            if w_gbdt < 0.15:
+                continue
+            blended = w_nn * nn_va_probs + w_gbdt * gbdt_va_probs + w_lin * lin_va_probs
+            try:
+                ll = float(log_loss(y_va, blended, labels=[0, 1, 2]))
+            except Exception:
+                ll = float("inf")
+            if ll < best_ens_ll:
+                best_ens_ll = ll
+                best_weights = (w_nn, w_gbdt, w_lin)
+
+    best_w_nn, best_w_gbdt, best_w_lin = best_weights
+    ens_va_probs = best_w_nn * nn_va_probs + best_w_gbdt * gbdt_va_probs + best_w_lin * lin_va_probs
     ens_val_acc = float((ens_va_probs.argmax(axis=1) == y_va).mean())
     ens_dir_acc = _eval_directional_acc(ens_va_probs, y_va)
     nn_dir_acc = _eval_directional_acc(nn_va_probs, y_va)
     gbdt_dir_acc = _eval_directional_acc(gbdt_va_probs, y_va)
+    lin_dir_acc = _eval_directional_acc(lin_va_probs, y_va)
 
     class_dist = {
         "SELL": int((y_all == 0).sum()),
@@ -251,7 +273,7 @@ def train_bitcoin_neural_network(
     }
 
     metrics = {
-        "architecture": "Bitcoin AI Ensemble (PyTorch HybridBitcoinNet + HistGradientBoosting)",
+        "architecture": "Bitcoin 3-Model AI Ensemble (PyTorch HybridBitcoinNet + HistGBDT + Calibrated Linear)",
         "train_samples": int(len(y_tr)),
         "val_samples": int(len(y_va)),
         "best_val_loss": round(float(best_val_loss), 4),
@@ -260,8 +282,10 @@ def train_bitcoin_neural_network(
         "directional_accuracy_pct": round(float(ens_dir_acc * 100.0), 2),
         "nn_directional_accuracy_pct": round(float(nn_dir_acc * 100.0), 2),
         "gbdt_directional_accuracy_pct": round(float(gbdt_dir_acc * 100.0), 2),
+        "linear_directional_accuracy_pct": round(float(lin_dir_acc * 100.0), 2),
         "blend_nn_weight": best_w_nn,
-        "blend_gbdt_weight": round(1.0 - best_w_nn, 2),
+        "blend_gbdt_weight": best_w_gbdt,
+        "blend_linear_weight": best_w_lin,
         "class_distribution": class_dist,
         "data_source": data_source,
         "timeframe": timeframe,
@@ -270,7 +294,9 @@ def train_bitcoin_neural_network(
 
     save_path.parent.mkdir(parents=True, exist_ok=True)
     gbdt_path = _gbdt_sidecar_path(save_path)
+    linear_path = _linear_sidecar_path(save_path)
     joblib.dump(gbdt, gbdt_path)
+    joblib.dump(linear_clf, linear_path)
 
     checkpoint = {
         "model_state_dict": best_state,
@@ -282,19 +308,23 @@ def train_bitcoin_neural_network(
         "scaler_mean": mean.tolist(),
         "scaler_std": std.tolist(),
         "blend_nn_weight": best_w_nn,
+        "blend_gbdt_weight": best_w_gbdt,
+        "blend_linear_weight": best_w_lin,
         "has_gbdt": True,
         "gbdt_file": gbdt_path.name,
+        "has_linear": True,
+        "linear_file": linear_path.name,
         "metrics": metrics,
     }
     torch.save(checkpoint, save_path)
-    logger.info("Saved Bitcoin AI Ensemble checkpoint to %s (+ %s)", save_path, gbdt_path.name)
+    logger.info("Saved Bitcoin 3-Model AI Ensemble checkpoint to %s (+ %s + %s)", save_path, gbdt_path.name, linear_path.name)
     return metrics
 
 
 def load_bitcoin_checkpoint(
     model_path: Path, device: str = "cpu"
 ) -> Tuple[HybridBitcoinNet, Optional[HistGradientBoostingClassifier], Dict[str, Any]]:
-    """Load saved HybridBitcoinNet + optional HistGradientBoosting sidecar safely."""
+    """Load saved HybridBitcoinNet + GBDT & optional Calibrated Linear sidecars safely."""
     ckpt = torch.load(model_path, map_location=device, weights_only=False)
     model = HybridBitcoinNet(num_features=int(ckpt["num_features"]))
     model.load_state_dict(ckpt["model_state_dict"])
@@ -308,5 +338,14 @@ def load_bitcoin_checkpoint(
             gbdt = joblib.load(gbdt_path)
         except Exception as exc:
             logger.warning("Could not load GBDT sidecar %s: %s", gbdt_path, exc)
+
+    linear_clf = None
+    linear_path = _linear_sidecar_path(model_path)
+    if ckpt.get("has_linear") and linear_path.exists():
+        try:
+            linear_clf = joblib.load(linear_path)
+        except Exception as exc:
+            logger.warning("Could not load Linear sidecar %s: %s", linear_path, exc)
+    ckpt["_linear_model"] = linear_clf
 
     return model, gbdt, ckpt

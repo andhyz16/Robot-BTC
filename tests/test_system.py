@@ -665,3 +665,21 @@ def test_v6_sniper_70_gates_and_adaptive_auditor_weighting(tmp_path: Path) -> No
     s_chase = engine.aggregate(ctx, three_votes)
     assert s_chase.auto_trade_allowed is False
     assert "Anti-Chasing" in s_chase.blocked_reason
+
+    # Case 4: Realistic live VPS probabilities (Tech 62%, AI 48%, Vol 59% BUY while 5 event robots WAIT with |score|=0.20..0.28)
+    # Must cleanly cross >= 70% Sniper threshold instead of being mathematically trapped at 63%!
+    ctx.candles[cfg.primary_tf] = ctx.candles[cfg.trend_tf].copy()
+    realistic_3_buy = [
+        RobotVote("technical", "Tech", Direction.BUY, 0.62, 0.06, 0.32, 62.0, 0.58, True, False, "", "Bull MTF"),
+        RobotVote("neural_network", "AI", Direction.BUY, 0.48, 0.18, 0.34, 72.0, 0.44, True, False, "", "AI Buy"),
+        RobotVote("volatility_247", "Vol", Direction.BUY, 0.59, 0.08, 0.33, 59.0, 0.52, True, False, "", "Impulse"),
+        RobotVote("sr_price_action", "S/R", Direction.WAIT, 0.08, 0.08, 0.84, 84.0, 0.0, True, False, "", "Mid range"),
+        RobotVote("smc_liquidity", "SMC", Direction.WAIT, 0.10, 0.16, 0.74, 74.0, -0.18, True, False, "", "Mild"),
+        RobotVote("derivatives", "Deriv", Direction.WAIT, 0.25, 0.13, 0.62, 62.0, 0.22, True, False, "", "Healthy"),
+        RobotVote("crypto_macro", "Macro", Direction.WAIT, 0.12, 0.20, 0.68, 68.0, -0.20, True, False, "", "Flat"),
+        RobotVote("sentiment_fng", "Sent", Direction.WAIT, 0.28, 0.13, 0.59, 59.0, 0.25, True, False, "", "F&G"),
+    ]
+    s_real = engine.aggregate(ctx, realistic_3_buy)
+    assert s_real.decision == Direction.BUY
+    assert s_real.final_confidence >= 70.0
+    assert s_real.auto_trade_allowed is True

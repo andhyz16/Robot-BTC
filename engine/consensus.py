@@ -152,13 +152,14 @@ class ConsensusEngine:
                 effective_weights[v.robot_name] = 0.0
                 continue
             adaptive_mult = auditor_mults.get(v.robot_name, 1.0)
+            # Any event-driven robot currently in WAIT is abstaining (regardless of mild |score| 0.16..0.38)
+            # so it must not flood neutral_acc and mathematically cap 3-robot setups below 70%.
             is_abstaining_event = (
                 has_any_directional
                 and v.robot_name in EVENT_DRIVEN_ROBOTS
                 and v.direction == Direction.WAIT
-                and abs(v.score) < 0.16
             )
-            effective_weights[v.robot_name] = base_w * adaptive_mult * (0.22 if is_abstaining_event else 1.0)
+            effective_weights[v.robot_name] = base_w * adaptive_mult * (0.18 if is_abstaining_event else 1.0)
 
         w_sum = sum(effective_weights.values()) or 1.0
 
@@ -191,8 +192,11 @@ class ConsensusEngine:
 
             majority_cnt = max(len(bull_votes), len(bear_votes))
             if alignment >= 0.70 or (alignment >= 0.52 and majority_cnt >= 3):
-                boost = 0.25 * alignment
-                shift = min(neutral_acc * 0.75, boost)
+                # Scale conviction shift with number of aligned robots (3+ aligned robots reach 72%-86% cleanly)
+                max_boost = 0.34 if majority_cnt >= 3 else 0.25
+                neutral_cap = 0.85 if majority_cnt >= 3 else 0.75
+                boost = max_boost * alignment
+                shift = min(neutral_acc * neutral_cap, boost)
                 if bull_power > bear_power:
                     buy_acc += shift
                 else:

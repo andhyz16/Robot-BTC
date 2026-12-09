@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import logging
 import sys
@@ -17,6 +18,7 @@ from ai.trainer import train_bitcoin_neural_network
 from config import TradingConfig, load_config
 from core.data_provider import MarketDataProvider
 from core.models import Direction, TradeSignal
+from engine.advisor import RobotAdvisor
 from engine.consensus import ConsensusEngine
 from integrations.bridge_server import create_bridge_app
 from integrations.signal_store import SignalStore
@@ -68,10 +70,21 @@ class BitcoinTradingOrchestrator:
         self.telegram = TelegramNotifier(config)
 
         self._scan_lock = threading.Lock()
+        self.advisor = RobotAdvisor(config)
+        mode_raw = getattr(config, "entry_control_mode", "commander").strip().lower()
+        self.entry_control_mode: str = mode_raw if mode_raw in ("commander", "auto") else "commander"
         self.auto_trade_paused: bool = False
         self._in_btc_trade: bool = False
         self._last_notified_closed_ticket: int = 0
         self.last_signal: Optional[TradeSignal] = None
+        self.last_context: Optional[Any] = None
+        self.last_algo_ready: bool = False
+        self.last_algo_blockers: str = ""
+        self.pending_proposal_id: Optional[str] = None
+        self.rejected_signal_ids: set[str] = set()
+        self._tg_bot: Optional[Any] = None
+        self._last_proposal_sent_at: Optional[datetime] = None
+        self._last_proposal_decision: Optional[Direction] = None
         self.last_candles: List[Dict[str, Any]] = []
         self._train_state: Dict[str, Any] = {"running": False, "error": None, "last_result": None}
 
@@ -83,6 +96,7 @@ class BitcoinTradingOrchestrator:
     ) -> TradeSignal:
         with self._scan_lock:
             context = self.data_provider.get_market_context(bars=400, offline_demo=offline_demo)
+            self.last_context = context
 
             p_df = context.candles.get(context.primary_tf)
             if p_df is not None and not p_df.empty:
@@ -110,12 +124,26 @@ class BitcoinTradingOrchestrator:
                 votes.append(vote)
 
             signal = self.consensus.aggregate(context, votes)
+            self.last_algo_ready = bool(signal.auto_trade_allowed)
+            self.last_algo_blockers = signal.blocked_reason
+            signal.control_mode = self.entry_control_mode
+
             if self.auto_trade_paused:
                 signal.auto_trade_allowed = False
                 pause_note = "Auto-Trade di-PAUSE manual via Telegram"
                 signal.blocked_reason = (
                     f"{pause_note} | {signal.blocked_reason}" if signal.blocked_reason else pause_note
                 )
+            elif self.entry_control_mode == "commander" and signal.auto_trade_allowed:
+                signal.auto_trade_allowed = False
+                cmd_note = "Mode Commander: Menunggu persetujuan & diskusi Anda di Telegram"
+                signal.blocked_reason = (
+                    f"{cmd_note} | {signal.blocked_reason}" if signal.blocked_reason else cmd_note
+                )
+                self.pending_proposal_id = signal.signal_id
+            elif self.entry_control_mode == "auto":
+                self.pending_proposal_id = None
+
             self.last_signal = signal
             self.store.save_signal(signal)
 
@@ -146,11 +174,43 @@ class BitcoinTradingOrchestrator:
                                 if c_ticket > 0 and c_ticket != self._last_notified_closed_ticket:
                                     self._last_notified_closed_ticket = c_ticket
                                     self.telegram.send_trade_closed_notice(closed_deal, next_signal=signal)
-                        self.telegram.send_signal(signal, force=False)
+                        if (
+                            self.entry_control_mode == "commander"
+                            and self.last_algo_ready
+                            and not self.auto_trade_paused
+                            and self._tg_bot is not None
+                        ):
+                            self._maybe_send_commander_proposal(signal)
+                        else:
+                            self.telegram.send_signal(signal, force=False)
                 else:
-                    self.telegram.send_signal(signal, force=False)
+                    if (
+                        self.entry_control_mode == "commander"
+                        and self.last_algo_ready
+                        and not self.auto_trade_paused
+                        and self._tg_bot is not None
+                    ):
+                        self._maybe_send_commander_proposal(signal)
+                    else:
+                        self.telegram.send_signal(signal, force=False)
 
             return signal
+
+    def _maybe_send_commander_proposal(self, signal: TradeSignal) -> bool:
+        if self._tg_bot is None:
+            return False
+        now = datetime.now(timezone.utc)
+        if (
+            self._last_proposal_sent_at is not None
+            and self._last_proposal_decision == signal.decision
+            and (now - self._last_proposal_sent_at).total_seconds() < 600
+        ):
+            return False
+        sent = self._tg_bot.send_entry_proposal(signal)
+        if sent:
+            self._last_proposal_sent_at = now
+            self._last_proposal_decision = signal.decision
+        return bool(sent)
 
     def update_robots(self, items: List[Dict[str, Any]], offline_demo: bool = False) -> Dict[str, Any]:
         for item in items:
@@ -189,6 +249,7 @@ class BitcoinTradingOrchestrator:
         sig_dict = self.last_signal.to_dict() if self.last_signal else self.store.get_latest_signal_dict()
         return {
             "trading_mode": self.config.trading_mode,
+            "entry_control_mode": self.entry_control_mode,
             "timeframes": f"{self.config.primary_tf}/{self.config.trend_tf}/{self.config.confirm_tf}",
             "scan_interval_seconds": self.config.scan_interval_seconds,
             "auto_trade_min_confidence": self.config.auto_trade_min_confidence,
@@ -240,6 +301,130 @@ class BitcoinTradingOrchestrator:
             self.enabled_robots[robot_name] = not self.enabled_robots[robot_name]
             return {"toggled": True, "enabled": self.enabled_robots[robot_name]}
         return {"toggled": False}
+
+    def _ensure_fresh_context(self, offline_demo: bool = False):
+        if self.last_context is None:
+            self.run_single_scan(offline_demo=offline_demo, notify=False)
+        else:
+            age = (datetime.now(timezone.utc) - self.last_context.timestamp_utc).total_seconds()
+            if age > 180:
+                self.run_single_scan(offline_demo=offline_demo, notify=False)
+        return self.last_context
+
+    def set_entry_control_mode(self, mode: str) -> Dict[str, Any]:
+        m = mode.strip().lower()
+        target = "commander" if m not in ("auto", "commander") else m
+        self.entry_control_mode = target
+        self.config.entry_control_mode = target
+        if self.last_signal is not None:
+            self.last_signal.control_mode = target
+            if target == "commander" and not self.last_signal.manual_approved:
+                self.last_signal.auto_trade_allowed = False
+            self.store.save_signal(self.last_signal)
+        return {"entry_control_mode": self.entry_control_mode}
+
+    def preview_order_levels(self, direction_str: str, offline_demo: bool = False) -> Dict[str, Any]:
+        target_dir = Direction.BUY if direction_str.strip().upper() == "BUY" else Direction.SELL
+        ctx = self._ensure_fresh_context(offline_demo=offline_demo)
+        rl = self.consensus.risk_manager.compute_levels(ctx, target_dir)
+        sig = self.last_signal
+        return {
+            "direction": target_dir.value,
+            "symbol": ctx.symbol,
+            "spread_usd": ctx.spread_usd,
+            "risk_levels": rl,
+            "signal_decision": sig.decision.value if sig else "WAIT",
+            "signal_confidence": sig.final_confidence if sig else 0.0,
+            "algo_ready": self.last_algo_ready,
+            "algo_blockers": self.last_algo_blockers,
+        }
+
+    def approve_manual_entry(self, direction_str: Optional[str] = None, offline_demo: bool = False) -> TradeSignal:
+        ctx = self._ensure_fresh_context(offline_demo=offline_demo)
+        base = self.last_signal
+        if direction_str and direction_str.strip().upper() in ("BUY", "SELL"):
+            target_dir = Direction.BUY if direction_str.strip().upper() == "BUY" else Direction.SELL
+        elif base is not None and base.decision in (Direction.BUY, Direction.SELL):
+            target_dir = base.decision
+        else:
+            raise ValueError("Arah BUY/SELL belum dipilih dan sinyal saat ini masih WAIT.")
+
+        rl = self.consensus.risk_manager.compute_levels(ctx, target_dir)
+        if rl is None:
+            raise ValueError("Gagal menghitung SL/TP ATR untuk order BTC.")
+
+        now = datetime.now(timezone.utc)
+        cmd_sig = TradeSignal(
+            signal_id=f"{TradeSignal.new_id()}-CMD",
+            timestamp_utc=now.isoformat(),
+            epoch_utc=int(now.timestamp()),
+            symbol=ctx.symbol,
+            timeframe=ctx.primary_tf,
+            decision=target_dir,
+            buy_confidence=base.buy_confidence if base else 50.0,
+            sell_confidence=base.sell_confidence if base else 50.0,
+            neutral_confidence=base.neutral_confidence if base else 0.0,
+            final_confidence=base.final_confidence if base else 60.0,
+            composite_score=base.composite_score if base else (0.5 if target_dir == Direction.BUY else -0.5),
+            auto_trade_allowed=True,
+            blocked_reason="",
+            data_source=ctx.data_source,
+            current_price=ctx.mid_price,
+            spread_usd=ctx.spread_usd,
+            risk_levels=rl,
+            votes=list(base.votes) if base else [],
+            summary_text=f"[COMMANDER] Persetujuan langsung oleh User -> {target_dir.value} BTCUSD",
+            funding_rate_pct=base.funding_rate_pct if base else None,
+            fear_greed_index=base.fear_greed_index if base else None,
+            fear_greed_label=base.fear_greed_label if base else "",
+            manual_approved=True,
+            control_mode=self.entry_control_mode,
+        )
+        self.pending_proposal_id = None
+        self.last_signal = cmd_sig
+        self.store.save_signal(cmd_sig)
+        return cmd_sig
+
+    def reject_pending_proposal(self, signal_id: Optional[str] = None) -> Dict[str, Any]:
+        sid = signal_id or self.pending_proposal_id
+        if sid:
+            self.rejected_signal_ids.add(sid)
+        self.pending_proposal_id = None
+        if self.last_signal is not None:
+            self.last_signal.auto_trade_allowed = False
+            self.last_signal.manual_approved = False
+            rej_note = "Ditolak oleh Commander via Telegram"
+            if rej_note not in self.last_signal.blocked_reason:
+                self.last_signal.blocked_reason = rej_note
+            self.store.save_signal(self.last_signal)
+        return {"rejected_signal_id": sid}
+
+    def request_close_btc_positions(self) -> Dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        cmd_id = f"{TradeSignal.new_id()}-CLS"
+        payload = {
+            "signal_id": cmd_id,
+            "timestamp_utc": now.isoformat(),
+            "epoch_utc": int(now.timestamp()),
+            "symbol": self.config.symbol,
+            "timeframe": self.config.primary_tf,
+            "decision": "CLOSE_ALL",
+            "buy_confidence": 0.0,
+            "sell_confidence": 0.0,
+            "neutral_confidence": 100.0,
+            "final_confidence": 100.0,
+            "auto_trade_allowed": 1,
+            "manual_approved": 1,
+            "control_mode": self.entry_control_mode.upper(),
+            "blocked_reason": "",
+            "summary": "[COMMANDER] Perintah tutup posisi BTC aktif dari Telegram",
+        }
+        self.store.write_mt5_command(payload)
+        return {"command_id": cmd_id, "decision": "CLOSE_ALL"}
+
+    def on_mt5_execution(self, report: Dict[str, Any]) -> None:
+        if self._tg_bot is not None:
+            self._tg_bot.send_execution_receipt(report)
 
     def get_mt5_summary(self) -> Dict[str, Any]:
         return self.data_provider.get_mt5_account_summary()
@@ -405,6 +590,13 @@ def run_live_daemon(orchestrator: BitcoinTradingOrchestrator, offline_demo: bool
             except Exception as exc:
                 logger.exception("Error during periodic Bitcoin scan: %s", exc)
 
+    tg_bot = TelegramBotController(
+        config=orchestrator.config,
+        orchestrator=orchestrator,
+        offline_demo=offline_demo,
+    )
+    orchestrator._tg_bot = tg_bot
+
     try:
         first_sig = orchestrator.run_single_scan(offline_demo=offline_demo, notify=True)
         print_signal_report(first_sig)
@@ -414,11 +606,6 @@ def run_live_daemon(orchestrator: BitcoinTradingOrchestrator, offline_demo: bool
     worker = threading.Thread(target=_scanner_loop, daemon=True)
     worker.start()
 
-    tg_bot = TelegramBotController(
-        config=orchestrator.config,
-        orchestrator=orchestrator,
-        offline_demo=offline_demo,
-    )
     if tg_bot.start_background():
         logger.info("Bitcoin Telegram Interactive Bot AKTIF (kirim /menu di Telegram Anda)")
 
@@ -432,6 +619,7 @@ def run_live_daemon(orchestrator: BitcoinTradingOrchestrator, offline_demo: bool
         telegram_callback=orchestrator.send_latest_telegram,
         robot_update_callback=lambda items: orchestrator.update_robots(items, offline_demo=offline_demo),
         mode_update_callback=lambda mode: orchestrator.set_trading_mode(mode, offline_demo=offline_demo),
+        execution_callback=orchestrator.on_mt5_execution,
     )
     url = f"http://{orchestrator.config.bridge_host}:{orchestrator.config.bridge_port}"
     logger.info("==============================================================")

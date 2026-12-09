@@ -124,6 +124,8 @@ class TradeSignal:
     funding_rate_pct: Optional[float] = None
     fear_greed_index: Optional[int] = None
     fear_greed_label: str = ""
+    manual_approved: bool = False
+    control_mode: str = "auto"
 
     @staticmethod
     def new_id() -> str:
@@ -145,6 +147,8 @@ class TradeSignal:
             "final_confidence": round(self.final_confidence, 2),
             "composite_score": round(self.composite_score, 4),
             "auto_trade_allowed": self.auto_trade_allowed,
+            "manual_approved": self.manual_approved,
+            "control_mode": self.control_mode,
             "blocked_reason": self.blocked_reason,
             "data_source": self.data_source,
             "current_price": round(self.current_price, 2),
@@ -182,6 +186,8 @@ class TradeSignal:
             "neutral_confidence": round(self.neutral_confidence, 2),
             "final_confidence": round(self.final_confidence, 2),
             "auto_trade_allowed": 1 if self.auto_trade_allowed else 0,
+            "manual_approved": 1 if self.manual_approved else 0,
+            "control_mode": self.control_mode.upper(),
             "blocked_reason": self.blocked_reason,
             "data_source": self.data_source,
             "price": round(self.current_price, 2),

@@ -38,6 +38,7 @@ def _make_test_config(tmp_path: Path) -> TradingConfig:
         database_path=tmp_path / "btc_signals_test.db",
         mt5_common_files_dir=tmp_path / "mt5_common",
         bridge_api_key="btc-test-key-123",
+        entry_control_mode="auto",
         min_signal_confidence=56.0,
         auto_trade_min_confidence=62.0,
     )
@@ -719,3 +720,72 @@ def test_v6_sniper_70_gates_and_adaptive_auditor_weighting(tmp_path: Path) -> No
     ]
     s_opp = eng_60.aggregate(ctx, core_opposed)
     assert s_opp.auto_trade_allowed is False
+
+
+def test_commander_mode_discussion_and_manual_entry_control(tmp_path: Path) -> None:
+    from integrations.telegram_bot import TelegramBotController
+
+    cfg = _make_test_config(tmp_path)
+    cfg.entry_control_mode = "commander"
+    cfg.telegram_enabled = True
+    cfg.telegram_bot_token = "123:CMD"
+    cfg.telegram_chat_id = "999888777"
+
+    orch = BitcoinTradingOrchestrator(cfg)
+    sent_calls = []
+
+    class _DummyResp:
+        status_code = 200
+
+        def json(self):
+            return {"ok": True, "result": True}
+
+    def _fake_post(url, json=None, timeout=10):
+        sent_calls.append((url, json))
+        return _DummyResp()
+
+    bot = TelegramBotController(cfg, orch, offline_demo=True, http_post=_fake_post)
+    orch._tg_bot = bot
+    orch.run_single_scan(offline_demo=True, notify=False)
+
+    # 1. Natural chat Q&A (no leading slash) must respond with 9-robot explanation & triggers
+    assert bot.handle_update({"message": {"chat": {"id": 999888777}, "text": "kenapa belum entry dan kapan waktunya?"}}) is True
+    last_reply = sent_calls[-1][1]["text"]
+    assert "RUANG DISKUSI" in last_reply
+    assert "Kubu BUY" in last_reply and "Kubu SELL" in last_reply
+
+    # 2. Topic-specific chat query must explain Neural Network + Auditor
+    assert bot.handle_update({"message": {"chat": {"id": 999888777}, "text": "ai bilang apa?"}}) is True
+    assert "PENJELASAN SPESIALIS (AI)" in sent_calls[-1][1]["text"]
+
+    # 3. Natural chat "gas buy" previews risk levels and asks confirmation (does NOT immediately fire)
+    assert bot.handle_update({"message": {"chat": {"id": 999888777}, "text": "gas buy sekarang"}}) is True
+    assert "KONFIRMASI PERINTAH ENTRY BUY" in sent_calls[-1][1]["text"]
+    assert "exec_now:BUY" in str(sent_calls[-1][1]["reply_markup"])
+
+    # 4. Clicking confirm execution generates fresh -CMD payload with manual_approved=1 & auto_trade_allowed=1
+    assert bot.handle_update(
+        {"callback_query": {"id": "cb1", "message": {"chat": {"id": 999888777}}, "data": "exec_now:BUY"}}
+    ) is True
+    mt5_payload = orch.store.get_latest_mt5_payload()
+    assert mt5_payload is not None
+    assert mt5_payload["signal_id"].endswith("-CMD")
+    assert mt5_payload["decision"] == "BUY"
+    assert mt5_payload["manual_approved"] == 1
+    assert mt5_payload["auto_trade_allowed"] == 1
+    assert mt5_payload["sl"] < mt5_payload["entry"] < mt5_payload["tp2"]
+
+    # 5. Closing command pushes CLOSE_ALL command payload to MT5 Bridge
+    assert bot.handle_update(
+        {"callback_query": {"id": "cb2", "message": {"chat": {"id": 999888777}}, "data": "exec_now:CLOSE_ALL"}}
+    ) is True
+    close_payload = orch.store.get_latest_mt5_payload()
+    assert close_payload is not None
+    assert close_payload["decision"] == "CLOSE_ALL"
+    assert close_payload["manual_approved"] == 1
+
+    # 6. Switching control mode via Telegram toggles cleanly between commander and auto
+    assert bot.handle_update(
+        {"callback_query": {"id": "cb3", "message": {"chat": {"id": 999888777}}, "data": "control:auto"}}
+    ) is True
+    assert orch.entry_control_mode == "auto"

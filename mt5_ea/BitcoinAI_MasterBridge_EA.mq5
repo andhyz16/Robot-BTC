@@ -121,6 +121,8 @@ struct SignalData
    double neutral_confidence;
    double final_confidence;
    int    auto_trade_allowed;
+   int    manual_approved;
+   string control_mode;
    string blocked_reason;
    string data_source;
    double price;
@@ -260,6 +262,8 @@ bool ParseSignalJson(const string &json, SignalData &out)
    out.neutral_confidence = JsonGetDouble(json, "neutral_confidence", 100.0);
    out.final_confidence   = JsonGetDouble(json, "final_confidence", 0.0);
    out.auto_trade_allowed = (int)JsonGetLong(json, "auto_trade_allowed", 0);
+   out.manual_approved    = (int)JsonGetLong(json, "manual_approved", 0);
+   out.control_mode       = JsonGetString(json, "control_mode", "AUTO");
    out.blocked_reason     = JsonGetString(json, "blocked_reason", "");
    out.data_source        = JsonGetString(json, "data_source", "");
    out.price              = JsonGetDouble(json, "price", 0.0);
@@ -473,6 +477,21 @@ void CloseOppositePositions(const string incomingDecision)
       if(incomingDecision == "SELL" && ptype == POSITION_TYPE_BUY)
          g_trade.PositionClose(ticket);
    }
+}
+
+int CloseAllOwnPositions()
+{
+   int closed = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagicNumber) continue;
+      if(g_trade.PositionClose(ticket))
+         closed++;
+   }
+   return closed;
 }
 
 bool IsWeekendUtc()
@@ -761,6 +780,24 @@ void ProcessSignalExecution()
       return;
    }
 
+   long nowUtc = (long)TimeGMT();
+   if(g_sig.epoch_utc > 0 && (nowUtc - g_sig.epoch_utc) > InpMaxSignalAgeSec)
+   {
+      g_lastStatusMsg = "Sinyal kadaluarsa (> " + IntegerToString(InpMaxSignalAgeSec) + "s)";
+      return;
+   }
+
+   bool isManualApproved = (g_sig.manual_approved == 1);
+
+   if(g_sig.decision == "CLOSE_ALL" && isManualApproved)
+   {
+      int closedCnt = CloseAllOwnPositions();
+      g_lastTradedSignalId = g_sig.signal_id;
+      g_lastStatusMsg = StringFormat("COMMANDER CLOSE_ALL: %d posisi ditutup", closedCnt);
+      ReportExecutionToBridge(g_sig.signal_id, "CLOSED_BY_COMMANDER", 0, "CLOSE_ALL", 0.0, 0.0, 0.0, 0.0, g_lastStatusMsg);
+      return;
+   }
+
    if(g_sig.decision != "BUY" && g_sig.decision != "SELL")
    {
       g_lastStatusMsg = "Keputusan WAIT - menunggu konfirmasi BTC lebih kuat";
@@ -783,20 +820,13 @@ void ProcessSignalExecution()
       return;
    }
 
-   long nowUtc = (long)TimeGMT();
-   if(g_sig.epoch_utc > 0 && (nowUtc - g_sig.epoch_utc) > InpMaxSignalAgeSec)
-   {
-      g_lastStatusMsg = "Sinyal kadaluarsa (> " + IntegerToString(InpMaxSignalAgeSec) + "s)";
-      return;
-   }
-
-   if(InpRespectPyGate && g_sig.auto_trade_allowed == 0)
+   if(!isManualApproved && InpRespectPyGate && g_sig.auto_trade_allowed == 0)
    {
       g_lastStatusMsg = "Ditahan Python: " + g_sig.blocked_reason;
       return;
    }
 
-   if(g_sig.final_confidence < InpMinConfidence)
+   if(!isManualApproved && g_sig.final_confidence < InpMinConfidence)
    {
       g_lastStatusMsg = StringFormat("Keyakinan %.1f%% < batas %.1f%%", g_sig.final_confidence, InpMinConfidence);
       return;
@@ -821,7 +851,7 @@ void ProcessSignalExecution()
    }
 
    int coolMinLeft = 0;
-   if(IsInSameDirectionSlCooldown(g_sig.decision, coolMinLeft))
+   if(!isManualApproved && IsInSameDirectionSlCooldown(g_sig.decision, coolMinLeft))
    {
       g_lastStatusMsg = StringFormat("Cooldown pasca-SL %s (%dm lagi / tunggu ganti arah)", g_sig.decision, coolMinLeft);
       return;
@@ -884,7 +914,7 @@ void ProcessSignalExecution()
    }
 
    double lot = CalculateLotSize(slDist);
-   string comment = InpOrderComment + "|" + IntegerToString((int)MathRound(g_sig.final_confidence)) + "%";
+   string comment = InpOrderComment + (isManualApproved ? "|CMD|" : "|") + IntegerToString((int)MathRound(g_sig.final_confidence)) + "%";
 
    bool ok = false;
    if(g_sig.decision == "BUY")
@@ -951,7 +981,7 @@ void DrawDashboard()
    double liveSpread = SymbolInfoDouble(_Symbol, SYMBOL_ASK) - SymbolInfoDouble(_Symbol, SYMBOL_BID);
    double previewSl  = (g_sig.valid && g_sig.atr > 0.0) ? (g_sig.atr * 1.45) : InpStopLossUsd;
    double nextLot    = CalculateLotSize(previewSl);
-   string modeStr    = (InpExecutionMode == MODE_AUTO_TRADE) ? "AUTO-TRADE" : "SIGNAL-ONLY";
+   string modeStr    = (InpExecutionMode == MODE_AUTO_TRADE) ? ((g_sig.control_mode == "COMMANDER") ? "COMMANDER" : "AUTO-TRADE") : "SIGNAL-ONLY";
    string lotMode    = InpUseRiskSizing ? StringFormat("Auto %.1f%%", InpRiskPercent) : "Fixed";
    SetHudLabel("BTCAI_META", StringFormat("Mode: %s | %s | Spread: $%.1f | Lot: %.2f (%s)",
                modeStr, g_lastChannelUsed, liveSpread, nextLot, lotMode), x, y, C'175,185,200', 8);

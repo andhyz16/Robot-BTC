@@ -1,4 +1,4 @@
-"""Safely upgrade existing VPS .env thresholds to V6.2 Balanced Sniper 60%+ without touching secrets/MT5 path."""
+"""Safely upgrade existing VPS .env thresholds to V7 Commander + 60%+ Sniper without touching secrets/MT5 path."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import re
 ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 
 SNIPER_UPDATES = {
+    "ENTRY_CONTROL_MODE": "commander",
     "AUTO_TRADE_MIN_CONFIDENCE": "60.0",
     "MIN_RISK_REWARD": "1.50",
     "MIN_SNIPER_ROBOTS": "2",
@@ -35,7 +36,7 @@ def main() -> None:
             text += f"{key}={val}\n"
 
     ENV_PATH.write_text(text, encoding="utf-8")
-    print("[OK] .env otomatis diperbarui ke Sniper >=60% (min 2 robot, ADX >=14, R:R >=1.50); token Telegram & MT5 tetap aman.")
+    print("[OK] .env diperbarui ke Mode COMMANDER + Sniper >=60% (token Telegram & MT5 tetap aman).")
 
 
 if __name__ == "__main__":

@@ -37,10 +37,15 @@ class TelegramNotifier:
         }[signal.decision]
 
         bar = _confidence_bar(signal.final_confidence)
+        ctrl_lbl = (
+            "👤 <b>COMMANDER (Menunggu Persetujuan Anda)</b>"
+            if getattr(signal, "control_mode", "auto") == "commander"
+            else "🤖 <b>FULL AUTO</b>"
+        )
         mt5_status = (
-            "✅ <b>SIAP AUTO-TRADE MT5</b>"
+            "✅ <b>SIAP EKSEKUSI MT5</b>"
             if signal.auto_trade_allowed
-            else f"⏸ <b>AUTO-TRADE DITAHAN</b> ({html.escape(signal.blocked_reason or 'Konfirmasi belum cukup')})"
+            else f"⏸ <b>DITAHAN</b> ({html.escape(signal.blocked_reason or 'Konfirmasi belum cukup')})"
         )
 
         telemetry_bits = []
@@ -60,6 +65,7 @@ class TelegramNotifier:
             f"📊 Probabilitas : BUY <b>{signal.buy_confidence:.1f}%</b> | SELL <b>{signal.sell_confidence:.1f}%</b> | WAIT <b>{signal.neutral_confidence:.1f}%</b>",
             f"⏱ Timeframe : <code>{signal.timeframe}</code> | Harga: <b>${signal.current_price:,.2f}</b>",
             f"📡 Kripto Pulse : {telemetry_line}",
+            f"🎛 Kontrol Entry : {ctrl_lbl}",
             f"🤖 Status MT5 : {mt5_status}",
         ]
 

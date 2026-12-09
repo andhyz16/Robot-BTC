@@ -74,7 +74,10 @@ class TradingConfig:
     confirm_tf: str = field(default_factory=lambda: os.getenv("CONFIRMATION_TIMEFRAME", "H4"))
     scan_interval_seconds: int = field(default_factory=lambda: _env_int("SCAN_INTERVAL_SECONDS", 180))
 
-    # Confidence & Risk Settings (Bitcoin V6.2 Balanced Sniper 60%+ Edition)
+    # Confidence & Risk Settings (Bitcoin V7 Commander & Balanced Sniper 60%+ Edition)
+    entry_control_mode: str = field(
+        default_factory=lambda: os.getenv("ENTRY_CONTROL_MODE", "commander").strip().lower()
+    )
     min_signal_confidence: float = field(default_factory=lambda: _env_float("MIN_SIGNAL_CONFIDENCE", 56.0))
     auto_trade_min_confidence: float = field(default_factory=lambda: _env_float("AUTO_TRADE_MIN_CONFIDENCE", 60.0))
     min_risk_reward: float = field(default_factory=lambda: _env_float("MIN_RISK_REWARD", 1.50))

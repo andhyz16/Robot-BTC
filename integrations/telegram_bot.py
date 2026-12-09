@@ -17,6 +17,9 @@ logger = logging.getLogger(__name__)
 
 TELEGRAM_MENU_COMMANDS = [
     {"command": "menu", "description": "Buka menu kontrol Bitcoin AI"},
+    {"command": "diskusi", "description": "Diskusi & penjelasan 9 robot kapan entry"},
+    {"command": "decide", "description": "Panel putuskan Entry BUY/SELL atau Tutup"},
+    {"command": "control", "description": "Ganti kontrol Commander (Anda) vs Full Auto"},
     {"command": "scan", "description": "Analisa pasar BTCUSD sekarang"},
     {"command": "status", "description": "Ringkasan status sistem & AI BTC"},
     {"command": "derivatives", "description": "Cek Funding Rate, OI, L/S & Fear/Greed"},
@@ -83,12 +86,18 @@ class TelegramBotController:
 
     def build_main_keyboard(self) -> Dict[str, Any]:
         paused = getattr(self.orchestrator, "auto_trade_paused", False)
+        ctrl_mode = getattr(self.orchestrator, "entry_control_mode", "commander")
         next_mode_map = {
             "scalping": ("📊 Mode Intraday (M15)", "mode:intraday"),
             "intraday": ("🌊 Mode Swing (H1)", "mode:swing"),
             "swing": ("⚡ Mode Scalping (M5)", "mode:scalping"),
         }
         m_label, m_cb = next_mode_map.get(self.config.trading_mode, ("⚡ Mode Scalping (M5)", "mode:scalping"))
+        ctrl_btn = (
+            {"text": "👤 Kontrol: COMMANDER", "callback_data": "control:auto"}
+            if ctrl_mode == "commander"
+            else {"text": "🤖 Kontrol: FULL AUTO", "callback_data": "control:commander"}
+        )
         pause_btn = (
             {"text": "▶️ Aktifkan Auto-Trade", "callback_data": "cmd:resume"}
             if paused
@@ -97,26 +106,33 @@ class TelegramBotController:
         return {
             "inline_keyboard": [
                 [
+                    {"text": "💬 Diskusi 9 Robot", "callback_data": "cmd:diskusi"},
+                    {"text": "🎯 Putuskan Entry", "callback_data": "cmd:decide"},
+                ],
+                [
                     {"text": "🔍 Scan BTC", "callback_data": "cmd:scan"},
+                    {"text": "💰 Saldo MT5", "callback_data": "cmd:mt5"},
+                ],
+                [
+                    ctrl_btn,
                     {"text": "⚡ Derivatif & F&G", "callback_data": "cmd:derivatives"},
                 ],
                 [
                     {"text": "📊 Status Sistem", "callback_data": "cmd:status"},
-                    {"text": "💰 Saldo MT5", "callback_data": "cmd:mt5"},
-                ],
-                [
                     {"text": "📈 Rekap Profit", "callback_data": "cmd:rekap"},
+                ],
+                [
                     {"text": "📰 Macro & News", "callback_data": "cmd:news"},
-                ],
-                [
                     {"text": "🏅 Audit Robot", "callback_data": "cmd:audit"},
-                    {"text": "🤖 Atur Robot", "callback_data": "cmd:robots"},
                 ],
                 [
+                    {"text": "🤖 Atur Robot", "callback_data": "cmd:robots"},
                     {"text": "🧠 Train AI BTC", "callback_data": "cmd:train"},
-                    {"text": m_label, "callback_data": m_cb},
                 ],
-                [pause_btn],
+                [
+                    {"text": m_label, "callback_data": m_cb},
+                    pause_btn,
+                ],
             ]
         }
 
@@ -167,16 +183,309 @@ class TelegramBotController:
 
     def _cmd_menu(self, chat_id: Any) -> None:
         paused = getattr(self.orchestrator, "auto_trade_paused", False)
+        ctrl_mode = getattr(self.orchestrator, "entry_control_mode", "commander")
         gate_txt = "⏸ <b>DIJEDA (PAUSE)</b>" if paused else "✅ <b>AKTIF</b>"
+        ctrl_txt = (
+            "👤 <b>COMMANDER (Persetujuan Anda)</b>"
+            if ctrl_mode == "commander"
+            else "🤖 <b>FULL AUTO</b>"
+        )
         text = (
             "₿ <b>MENU KONTROL — BITCOIN AI TRADING AGENT</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"🤖 Auto-Trade MT5 : {gate_txt}\n"
+            f"🎛 Kontrol Entry : {ctrl_txt}\n"
+            f"🤖 Mesin Analisa : {gate_txt}\n"
             f"📌 Simbol / Mode : <code>{html.escape(self.config.symbol)}</code> | "
             f"<b>{self.config.trading_mode.upper()}</b> ({self.config.primary_tf})\n\n"
-            "Pilih tombol cepat di bawah ini:"
+            "💬 <i>Anda juga bisa langsung mengetik pertanyaan di chat ini (misal: \"kapan entry?\" atau \"kenapa belum entry?\").</i>"
         )
         self.send_text(chat_id, text, reply_markup=self.build_main_keyboard())
+
+    def send_entry_proposal(self, signal: Any) -> bool:
+        if not self.enabled:
+            return False
+        rl = signal.risk_levels
+        side = signal.decision.value
+        ico = "🟢" if side == "BUY" else "🔴"
+        supporting = [
+            f"{v.display_name} ({v.confidence:.0f}%)"
+            for v in signal.votes
+            if v.available and v.direction == signal.decision
+        ]
+        lines = [
+            f"🎯 <b>PROPOSAL ENTRY {side} BTC — BUTUH PERSETUJUAN ANDA</b>",
+            "━━━━━━━━━━━━━━━━━━━━━━",
+            f"• Sinyal Tim : {ico} <b>{side}</b> | Keyakinan <b>{signal.final_confidence:.1f}%</b>",
+            f"• Harga Live : <b>${signal.current_price:,.2f}</b> | Spread: <code>${signal.spread_usd:.2f}</code>",
+        ]
+        if rl:
+            lines.extend(
+                [
+                    f"• Stop Loss : <code>${rl.stop_loss:,.2f}</code> (Jarak ${rl.sl_distance:,.0f})",
+                    f"• Target TP1 / TP2 : <code>${rl.tp1:,.2f}</code> / <code>${rl.tp2:,.2f}</code> (R:R <code>1:{rl.tp2_rr:.2f}</code>)",
+                ]
+            )
+        lines.append(f"• Pendukung : <i>{html.escape(', '.join(supporting) or '-')}</i>")
+        lines.append("\n👇 <b>Keputusan di tangan Anda:</b>")
+        kb = {
+            "inline_keyboard": [
+                [{"text": f"🚀 Setuju Eksekusi {side} Sekarang", "callback_data": f"confirm_exec:{side}"}],
+                [
+                    {"text": "💬 Diskusi 9 Robot", "callback_data": "cmd:diskusi"},
+                    {"text": "⏭ Tolak / Tunggu Dulu", "callback_data": f"reject:{signal.signal_id}"},
+                ],
+                [{"text": "🤖 Ubah ke Full Auto", "callback_data": "control:auto"}],
+            ]
+        }
+        return self.send_text(self.config.telegram_chat_id, "\n".join(lines), reply_markup=kb)
+
+    def send_execution_receipt(self, report: Dict[str, Any]) -> bool:
+        if not self.enabled:
+            return False
+        st = str(report.get("status", "")).upper()
+        act = html.escape(str(report.get("action", "")))
+        ticket = int(report.get("ticket", 0) or 0)
+        vol = float(report.get("volume", 0.0) or 0.0)
+        price = float(report.get("fill_price", 0.0) or 0.0)
+        sl = float(report.get("sl", 0.0) or 0.0)
+        tp = float(report.get("tp", 0.0) or 0.0)
+        msg_raw = html.escape(str(report.get("message", "")))
+
+        if st == "EXECUTED":
+            text = (
+                f"✅ <b>ORDER TEREKSEKUSI DI MT5 (#{ticket})</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"• Arah / Lot : <b>{act}</b> <code>{vol:.2f} lot</code>\n"
+                f"• Harga Fill : <code>${price:,.2f}</code>\n"
+                f"• SL / TP : <code>${sl:,.2f}</code> / <code>${tp:,.2f}</code>"
+            )
+        elif st == "CLOSED_BY_COMMANDER":
+            text = (
+                f"🛑 <b>POSISI BTC DITUTUP ATAS PERINTAH ANDA</b>\n"
+                f"• Detail: <code>{msg_raw or 'OK'}</code>"
+            )
+        elif st == "FAILED":
+            text = (
+                f"⚠️ <b>ORDER MT5 GAGAL DIEKSEKUSI</b>\n"
+                f"• Arah : <b>{act}</b>\n"
+                f"• Alasan : <code>{msg_raw}</code>"
+            )
+        else:
+            return False
+        return self.send_text(self.config.telegram_chat_id, text, reply_markup=self.build_main_keyboard())
+
+    def _cmd_diskusi(self, chat_id: Any) -> None:
+        sig = getattr(self.orchestrator, "last_signal", None)
+        if sig is None:
+            sig = self.orchestrator.run_single_scan(offline_demo=self.offline_demo, notify=False)
+        mt5_sum = self.orchestrator.get_mt5_summary()
+        text = self.orchestrator.advisor.build_discussion_briefing(
+            signal=sig,
+            control_mode=getattr(self.orchestrator, "entry_control_mode", "commander"),
+            algo_ready=getattr(self.orchestrator, "last_algo_ready", False),
+            algo_blockers=getattr(self.orchestrator, "last_algo_blockers", ""),
+            mt5_summary=mt5_sum,
+        )
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": "🔍 Scan Terbaru", "callback_data": "cmd:scan"},
+                    {"text": "🎯 Putuskan Entry", "callback_data": "cmd:decide"},
+                ],
+                [
+                    {"text": "🎛 Ganti Mode Kontrol", "callback_data": "control:toggle"},
+                    {"text": "⬅️ Menu Utama", "callback_data": "cmd:menu"},
+                ],
+            ]
+        }
+        self.send_text(chat_id, text, reply_markup=kb)
+
+    def _cmd_decide(self, chat_id: Any) -> None:
+        sig = getattr(self.orchestrator, "last_signal", None)
+        if sig is None:
+            sig = self.orchestrator.run_single_scan(offline_demo=self.offline_demo, notify=False)
+        mt5_sum = self.orchestrator.get_mt5_summary()
+        open_cnt = int(mt5_sum.get("open_count", 0)) if mt5_sum.get("connected") else 0
+        ctrl_mode = getattr(self.orchestrator, "entry_control_mode", "commander").upper()
+        text = (
+            "🎯 <b>PANEL KEPUTUSAN COMMANDER (MT5)</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"• Harga BTC Live : <b>${sig.current_price:,.2f}</b> (Spread <code>${sig.spread_usd:.2f}</code>)\n"
+            f"• Analisa 9 Robot : <b>{sig.decision.value} ({sig.final_confidence:.1f}%)</b>\n"
+            f"• Mode Kontrol : <code>{ctrl_mode}</code> | Posisi Aktif MT5: <b>{open_cnt}</b>\n\n"
+            "Pilih tindakan (akan tampil preview SL/TP sebelum eksekusi):"
+        )
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": "🟢 Preview BUY BTC", "callback_data": "confirm_exec:BUY"},
+                    {"text": "🔴 Preview SELL BTC", "callback_data": "confirm_exec:SELL"},
+                ],
+                [{"text": "🛑 Tutup Posisi BTC Aktif", "callback_data": "confirm_exec:CLOSE_ALL"}],
+                [
+                    {"text": "💬 Diskusi 9 Robot", "callback_data": "cmd:diskusi"},
+                    {"text": "⬅️ Menu Utama", "callback_data": "cmd:menu"},
+                ],
+            ]
+        }
+        self.send_text(chat_id, text, reply_markup=kb)
+
+    def _cmd_confirm_exec(self, chat_id: Any, action: str) -> None:
+        act = action.strip().upper()
+        if act == "CLOSE_ALL":
+            mt5_sum = self.orchestrator.get_mt5_summary()
+            open_cnt = int(mt5_sum.get("open_count", 0)) if mt5_sum.get("connected") else 0
+            pnl = float(mt5_sum.get("floating_pnl", 0.0)) if mt5_sum.get("connected") else 0.0
+            cur = html.escape(str(mt5_sum.get("currency", "USC")))
+            text = (
+                "🚨 <b>KONFIRMASI TUTUP POSISI BTC</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"• Posisi Terbuka : <b>{open_cnt}</b> | Floating P&amp;L: <b>{pnl:+,.2f} {cur}</b>\n"
+                "Yakin kirim perintah tutup semua posisi BTC ke MT5 EA?"
+            )
+            kb = {
+                "inline_keyboard": [
+                    [{"text": "🚨 YA, TUTUP SEMUA POSISI BTC", "callback_data": "exec_now:CLOSE_ALL"}],
+                    [{"text": "❌ Batal", "callback_data": "cmd:menu"}],
+                ]
+            }
+            self.send_text(chat_id, text, reply_markup=kb)
+            return
+
+        prev = self.orchestrator.preview_order_levels(act, offline_demo=self.offline_demo)
+        rl = prev["risk_levels"]
+        note = ""
+        if not prev["algo_ready"] or prev["signal_decision"] != act:
+            reason = prev["algo_blockers"] or f"Tim robot masih {prev['signal_decision']}"
+            note = f"\n⚠️ <b>Catatan Tim Robot:</b> <i>{html.escape(reason)}</i>\n"
+
+        ico = "🟢" if act == "BUY" else "🔴"
+        text = (
+            f"{ico} <b>KONFIRMASI PERINTAH ENTRY {act} BTCUSD</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"• Harga Entry Est. : <code>${rl.entry:,.2f}</code> (Spread <code>${prev['spread_usd']:.2f}</code>)\n"
+            f"• Stop Loss (SL) : <code>${rl.stop_loss:,.2f}</code> (Jarak ${rl.sl_distance:,.1f} / {rl.sl_pct:.2f}%)\n"
+            f"• TP1 / TP2 / TP3 : <code>${rl.tp1:,.2f}</code> / <code>${rl.tp2:,.2f}</code> / <code>${rl.tp3:,.2f}</code>\n"
+            f"• R:R TP2 : <code>1:{rl.tp2_rr:.2f}</code> | Lot mengikuti setting Auto-Risk MT5 EA\n"
+            f"{note}\n"
+            f"Klik tombol hijau di bawah untuk mengirim perintah {act} ke MT5 sekarang:"
+        )
+        kb = {
+            "inline_keyboard": [
+                [{"text": f"🚀 YA, EKSEKUSI {act} KE MT5 SEKARANG", "callback_data": f"exec_now:{act}"}],
+                [
+                    {"text": "💬 Diskusi Dulu", "callback_data": "cmd:diskusi"},
+                    {"text": "❌ Batal", "callback_data": "cmd:menu"},
+                ],
+            ]
+        }
+        self.send_text(chat_id, text, reply_markup=kb)
+
+    def _cmd_exec_now(self, chat_id: Any, action: str) -> None:
+        act = action.strip().upper()
+        if act == "CLOSE_ALL":
+            res = self.orchestrator.request_close_btc_positions()
+            self.send_text(
+                chat_id,
+                f"🛑 <b>PERINTAH TUTUP POSISI DIKIRIM KE MT5 EA</b>\n"
+                f"• Command ID : <code>{html.escape(res['command_id'])}</code>\n"
+                "<i>MT5 EA mengecek setiap ~5 detik dan akan langsung menutup posisi BTC aktif.</i>",
+                reply_markup=self.build_main_keyboard(),
+            )
+            return
+
+        sig = self.orchestrator.approve_manual_entry(act, offline_demo=self.offline_demo)
+        rl = sig.risk_levels
+        sl_txt = f"${rl.stop_loss:,.2f}" if rl else "-"
+        tp_txt = f"${rl.tp2:,.2f}" if rl else "-"
+        self.send_text(
+            chat_id,
+            f"🚀 <b>PERINTAH {sig.decision.value} DISETUJUI COMMANDER!</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"• Signal ID : <code>{sig.signal_id}</code>\n"
+            f"• Entry / SL / TP2 : <code>${sig.current_price:,.2f}</code> / <code>{sl_txt}</code> / <code>{tp_txt}</code>\n"
+            "<i>Sinyal sudah dikirim ke MT5 Bridge &amp; Common File. EA akan mengeksekusi dalam ~5 detik (jika spread &amp; posisi aman).</i>",
+            reply_markup=self.build_main_keyboard(),
+        )
+
+    def _cmd_reject(self, chat_id: Any, signal_id: Optional[str] = None) -> None:
+        self.orchestrator.reject_pending_proposal(signal_id)
+        self.send_text(
+            chat_id,
+            "⏭ <b>Sinyal ditahan sesuai keputusan Anda.</b>\n"
+            "MT5 tidak akan membuka posisi dari sinyal ini. Robot tetap memantau 24/7.",
+            reply_markup=self.build_main_keyboard(),
+        )
+
+    def _cmd_control(self, chat_id: Any, target: Optional[str] = None) -> None:
+        cur = getattr(self.orchestrator, "entry_control_mode", "commander")
+        if not target or target == "toggle":
+            next_mode = "auto" if cur == "commander" else "commander"
+        else:
+            next_mode = "auto" if target == "auto" else "commander"
+        self.orchestrator.set_entry_control_mode(next_mode)
+        if next_mode == "commander":
+            text = (
+                "👤 <b>MODE KONTROL ENTRY: COMMANDER (DI TANGAN ANDA)</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━━━\n"
+                "• Robot tetap analisa &amp; diskusi 24/7.\n"
+                "• Saat ada peluang kuat, robot akan melapor dulu ke Telegram.\n"
+                "• <b>MT5 HANYA entry jika Anda klik Setuju.</b>"
+            )
+        else:
+            text = (
+                "🤖 <b>MODE KONTROL ENTRY: FULL AUTO</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━━━\n"
+                "• MT5 EA akan mengeksekusi otomatis jika syarat Sniper &ge; 60% terpenuhi."
+            )
+        self.send_text(chat_id, text, reply_markup=self.build_main_keyboard())
+
+    def _handle_natural_chat(self, chat_id: Any, text: str) -> None:
+        sig = getattr(self.orchestrator, "last_signal", None)
+        if sig is None:
+            sig = self.orchestrator.run_single_scan(offline_demo=self.offline_demo, notify=False)
+        mt5_sum = self.orchestrator.get_mt5_summary()
+        ans = self.orchestrator.advisor.answer_user_message(
+            text=text,
+            signal=sig,
+            control_mode=getattr(self.orchestrator, "entry_control_mode", "commander"),
+            algo_ready=getattr(self.orchestrator, "last_algo_ready", False),
+            algo_blockers=getattr(self.orchestrator, "last_algo_blockers", ""),
+            mt5_summary=mt5_sum,
+        )
+        intent = ans.get("intent", "briefing")
+        if intent == "confirm_buy":
+            self._cmd_confirm_exec(chat_id, "BUY")
+        elif intent == "confirm_sell":
+            self._cmd_confirm_exec(chat_id, "SELL")
+        elif intent == "confirm_close":
+            self._cmd_confirm_exec(chat_id, "CLOSE_ALL")
+        elif intent == "reject":
+            self._cmd_reject(chat_id)
+        elif intent == "mode_commander":
+            self._cmd_control(chat_id, "commander")
+        elif intent == "mode_auto":
+            self._cmd_control(chat_id, "auto")
+        elif intent == "mt5":
+            self._cmd_mt5(chat_id)
+        elif intent == "rekap":
+            self._cmd_rekap(chat_id)
+        elif intent == "scan":
+            self._cmd_scan(chat_id)
+        else:
+            kb = {
+                "inline_keyboard": [
+                    [
+                        {"text": "🔍 Scan Terbaru", "callback_data": "cmd:scan"},
+                        {"text": "🎯 Putuskan Entry", "callback_data": "cmd:decide"},
+                    ],
+                    [
+                        {"text": "💬 Briefing Lengkap", "callback_data": "cmd:diskusi"},
+                        {"text": "⬅️ Menu Utama", "callback_data": "cmd:menu"},
+                    ],
+                ]
+            }
+            self.send_text(chat_id, ans["reply_html"], reply_markup=kb)
 
     def _cmd_scan(self, chat_id: Any) -> None:
         self.send_text(chat_id, "🔍 <i>9 Robot Bitcoin sedang menganalisa BTCUSD, S/R, Funding Rate &amp; AI...</i>")
@@ -435,9 +744,29 @@ class TelegramBotController:
             self.send_text(chat_id, f"⏳ {html.escape(str(res.get('message', 'Sedang berjalan...')))}")
 
     def handle_command(self, chat_id: Any, command: str) -> None:
-        cmd = command.strip().lower().split("@")[0]
+        raw_cmd = command.strip().split("@")[0]
+        cmd = raw_cmd.lower()
+        arg = raw_cmd.split(":", 1)[1] if ":" in raw_cmd else ""
         if cmd in ("/start", "/menu", "/help", "cmd:menu"):
             self._cmd_menu(chat_id)
+        elif cmd in ("/diskusi", "/tanya", "/jelaskan", "cmd:diskusi"):
+            self._cmd_diskusi(chat_id)
+        elif cmd in ("/decide", "/entry", "cmd:decide"):
+            self._cmd_decide(chat_id)
+        elif cmd in ("/buy",):
+            self._cmd_confirm_exec(chat_id, "BUY")
+        elif cmd in ("/sell",):
+            self._cmd_confirm_exec(chat_id, "SELL")
+        elif cmd == "/control":
+            self._cmd_control(chat_id, "toggle")
+        elif cmd.startswith("control:"):
+            self._cmd_control(chat_id, cmd.split(":", 1)[1])
+        elif cmd.startswith("confirm_exec:"):
+            self._cmd_confirm_exec(chat_id, cmd.split(":", 1)[1])
+        elif cmd.startswith("exec_now:"):
+            self._cmd_exec_now(chat_id, cmd.split(":", 1)[1])
+        elif cmd.startswith("reject:"):
+            self._cmd_reject(chat_id, arg)
         elif cmd in ("/scan", "cmd:scan"):
             self._cmd_scan(chat_id)
         elif cmd in ("/derivatives", "/funding", "/oi", "cmd:derivatives"):
@@ -498,6 +827,8 @@ class TelegramBotController:
             if first_token.startswith("/"):
                 self.handle_command(chat_id, first_token)
                 return True
+            self._handle_natural_chat(chat_id, text)
+            return True
 
         return False
 

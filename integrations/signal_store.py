@@ -23,6 +23,7 @@ class SignalStore:
         self.db_path = config.database_path
         self.local_latest_json = BASE_DIR / "artifacts" / "signals" / "latest_btc_signal.json"
         self.mt5_signal_file = config.mt5_common_files_dir / "btc_ai_signal.json"
+        self._override_mt5_payload: Optional[Dict[str, Any]] = None
         self._init_db()
 
     def _init_db(self) -> None:
@@ -104,8 +105,14 @@ class SignalStore:
             )
             conn.commit()
 
+        self._override_mt5_payload = None
         self._atomic_write_json(self.local_latest_json, full_dict)
         self._atomic_write_json(self.mt5_signal_file, mt5_dict)
+
+    def write_mt5_command(self, payload: Dict[str, Any]) -> None:
+        """Send an immediate direct command payload (e.g., CLOSE_ALL) to MT5 EA via Common File & HTTP."""
+        self._override_mt5_payload = dict(payload)
+        self._atomic_write_json(self.mt5_signal_file, payload)
 
     def get_latest_signal_dict(self) -> Optional[Dict[str, Any]]:
         with sqlite3.connect(self.db_path) as conn:
@@ -117,6 +124,8 @@ class SignalStore:
         return json.loads(row[0])
 
     def get_latest_mt5_payload(self) -> Optional[Dict[str, Any]]:
+        if self._override_mt5_payload is not None:
+            return dict(self._override_mt5_payload)
         if self.mt5_signal_file.exists():
             try:
                 return json.loads(self.mt5_signal_file.read_text(encoding="utf-8"))

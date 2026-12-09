@@ -52,6 +52,7 @@ def create_bridge_app(
     telegram_callback: Optional[Callable[[], Dict[str, Any]]] = None,
     robot_update_callback: Optional[Callable[[List[Dict[str, Any]]], Dict[str, Any]]] = None,
     mode_update_callback: Optional[Callable[[str], Dict[str, Any]]] = None,
+    execution_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> FastAPI:
     """Create FastAPI app serving Bitcoin Agent Office UI + MT5 EA Bridge API."""
     app = FastAPI(
@@ -192,7 +193,13 @@ def create_bridge_app(
         api_key: Optional[str] = Query(default=None),
     ) -> Dict[str, Any]:
         _verify_key(x_api_key, api_key)
-        store.record_execution(report.model_dump())
+        payload = report.model_dump()
+        store.record_execution(payload)
+        if execution_callback is not None:
+            try:
+                execution_callback(payload)
+            except Exception:
+                pass
         return {"status": "recorded", "signal_id": report.signal_id}
 
     return app

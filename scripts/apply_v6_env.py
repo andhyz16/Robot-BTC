@@ -1,4 +1,4 @@
-"""Safely upgrade existing VPS .env thresholds to V6 Sniper 70%+ without touching secrets/MT5 path."""
+"""Safely upgrade existing VPS .env thresholds to V6.2 Balanced Sniper 60%+ without touching secrets/MT5 path."""
 
 from __future__ import annotations
 
@@ -8,10 +8,10 @@ import re
 ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 
 SNIPER_UPDATES = {
-    "AUTO_TRADE_MIN_CONFIDENCE": "70.0",
+    "AUTO_TRADE_MIN_CONFIDENCE": "60.0",
     "MIN_RISK_REWARD": "1.50",
-    "MIN_SNIPER_ROBOTS": "3",
-    "MIN_SNIPER_ADX": "16.0",
+    "MIN_SNIPER_ROBOTS": "2",
+    "MIN_SNIPER_ADX": "14.0",
     "ADAPTIVE_AUDITOR_WEIGHTING": "true",
     "TP1_RR": "1.2",
     "TP2_RR": "2.0",
@@ -26,7 +26,7 @@ def main() -> None:
 
     text = ENV_PATH.read_text(encoding="utf-8")
     for key, val in SNIPER_UPDATES.items():
-        pattern = rf"^{re.escape(key)}=.*$"
+        pattern = rf"^\s*{re.escape(key)}\s*=.*$"
         if re.search(pattern, text, flags=re.MULTILINE):
             text = re.sub(pattern, f"{key}={val}", text, flags=re.MULTILINE)
         else:
@@ -35,7 +35,7 @@ def main() -> None:
             text += f"{key}={val}\n"
 
     ENV_PATH.write_text(text, encoding="utf-8")
-    print("[OK] .env otomatis diperbarui ke Sniper >=70% & R:R >=1.50 (token Telegram & MT5 tetap aman).")
+    print("[OK] .env otomatis diperbarui ke Sniper >=60% (min 2 robot, ADX >=14, R:R >=1.50); token Telegram & MT5 tetap aman.")
 
 
 if __name__ == "__main__":

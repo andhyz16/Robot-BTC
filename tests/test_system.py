@@ -683,3 +683,39 @@ def test_v6_sniper_70_gates_and_adaptive_auditor_weighting(tmp_path: Path) -> No
     assert s_real.decision == Direction.BUY
     assert s_real.final_confidence >= 70.0
     assert s_real.auto_trade_allowed is True
+
+    # Case 5: V6.2 Balanced Sniper 60%+ defaults (2 aligned core robots >= 60%, zero core opposition)
+    cfg_60 = _make_test_config(tmp_path)
+    cfg_60.auto_trade_min_confidence = 60.0
+    cfg_60.min_sniper_robots = 2
+    cfg_60.min_sniper_adx = 14.0
+    eng_60 = ConsensusEngine(cfg_60)
+
+    # 1 lone robot (Sentiment only) must still be blocked
+    lone_vote = [
+        RobotVote("sentiment_fng", "Sent", Direction.BUY, 0.72, 0.10, 0.18, 72.0, 0.65, True, False, "", "News"),
+        RobotVote("technical", "Tech", Direction.WAIT, 0.12, 0.12, 0.76, 76.0, 0.0, True, False, "", "Flat"),
+    ]
+    s_lone = eng_60.aggregate(ctx, lone_vote)
+    assert s_lone.auto_trade_allowed is False
+
+    # 2 aligned core robots (Tech + AI BUY, event robots WAIT) cleanly pass >= 60% and enter!
+    two_core_buy = [
+        RobotVote("technical", "Tech", Direction.BUY, 0.65, 0.07, 0.28, 65.0, 0.60, True, False, "", "Bull MTF"),
+        RobotVote("neural_network", "AI", Direction.BUY, 0.54, 0.14, 0.32, 70.0, 0.48, True, False, "", "AI Buy"),
+        RobotVote("sr_price_action", "S/R", Direction.WAIT, 0.08, 0.08, 0.84, 84.0, 0.0, True, False, "", "Mid"),
+        RobotVote("derivatives", "Deriv", Direction.WAIT, 0.20, 0.15, 0.65, 65.0, 0.15, True, False, "", "Neutral"),
+    ]
+    s_two_ok = eng_60.aggregate(ctx, two_core_buy)
+    assert s_two_ok.decision == Direction.BUY
+    assert s_two_ok.final_confidence >= 60.0
+    assert s_two_ok.auto_trade_allowed is True
+
+    # 2 robots BUY while core Technical actively SELLs -> still blocked by Sniper Core Guard
+    core_opposed = [
+        RobotVote("sentiment_fng", "Sent", Direction.BUY, 0.80, 0.08, 0.12, 80.0, 0.75, True, False, "", "News"),
+        RobotVote("volatility_247", "Vol", Direction.BUY, 0.80, 0.08, 0.12, 80.0, 0.75, True, False, "", "Impulse"),
+        RobotVote("technical", "Tech", Direction.SELL, 0.08, 0.62, 0.30, 62.0, -0.50, True, False, "", "Bear"),
+    ]
+    s_opp = eng_60.aggregate(ctx, core_opposed)
+    assert s_opp.auto_trade_allowed is False

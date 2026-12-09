@@ -48,7 +48,7 @@ input int                 InpPollSeconds      = 5;       // Interval cek sinyal 
 input int                 InpMaxSignalAgeSec  = 900;     // Abaikan sinyal lebih tua dari 15 menit
 
 input group "=== 2. Filter Keyakinan, Arah, Spread (USD) & Weekend ==="
-input double              InpMinConfidence     = 70.0;    // Sniper Mode: Keyakinan minimal (%) untuk Auto-Trade
+input double              InpMinConfidence     = 60.0;    // Sniper Mode: Keyakinan minimal (%) untuk Auto-Trade
 input bool                InpRespectPyGate     = true;    // Hormati filter Sniper/Trend/S&R/News dari Python
 input bool                InpOnlyBuy          = false;   // Hanya izinkan BUY (Long)
 input bool                InpOnlySell         = false;   // Hanya izinkan SELL (Short)

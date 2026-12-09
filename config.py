@@ -74,12 +74,12 @@ class TradingConfig:
     confirm_tf: str = field(default_factory=lambda: os.getenv("CONFIRMATION_TIMEFRAME", "H4"))
     scan_interval_seconds: int = field(default_factory=lambda: _env_int("SCAN_INTERVAL_SECONDS", 180))
 
-    # Confidence & Risk Settings (Bitcoin V6 Sniper 70%+ Edition)
+    # Confidence & Risk Settings (Bitcoin V6.2 Balanced Sniper 60%+ Edition)
     min_signal_confidence: float = field(default_factory=lambda: _env_float("MIN_SIGNAL_CONFIDENCE", 56.0))
-    auto_trade_min_confidence: float = field(default_factory=lambda: _env_float("AUTO_TRADE_MIN_CONFIDENCE", 70.0))
+    auto_trade_min_confidence: float = field(default_factory=lambda: _env_float("AUTO_TRADE_MIN_CONFIDENCE", 60.0))
     min_risk_reward: float = field(default_factory=lambda: _env_float("MIN_RISK_REWARD", 1.50))
-    min_sniper_robots: int = field(default_factory=lambda: _env_int("MIN_SNIPER_ROBOTS", 3))
-    min_sniper_adx: float = field(default_factory=lambda: _env_float("MIN_SNIPER_ADX", 16.0))
+    min_sniper_robots: int = field(default_factory=lambda: _env_int("MIN_SNIPER_ROBOTS", 2))
+    min_sniper_adx: float = field(default_factory=lambda: _env_float("MIN_SNIPER_ADX", 14.0))
     adaptive_auditor_weighting: bool = field(default_factory=lambda: _env_bool("ADAPTIVE_AUDITOR_WEIGHTING", True))
     atr_sl_multiplier: float = field(default_factory=lambda: _env_float("ATR_SL_MULTIPLIER", 1.45))
     tp1_rr: float = field(default_factory=lambda: _env_float("TP1_RR", 1.2))
@@ -90,7 +90,7 @@ class TradingConfig:
     extreme_funding_veto_pct: float = field(default_factory=lambda: _env_float("EXTREME_FUNDING_VETO_PCT", 0.10))
 
     def apply_trading_mode(self, mode: str) -> str:
-        """Apply preset timeframes, scan speed, and SL/TP geometry (all enforcing Sniper >=70% auto-trade)."""
+        """Apply preset timeframes, scan speed, and SL/TP geometry (Balanced Sniper >=60% auto-trade)."""
         m = mode.strip().lower()
         if m == "scalping":
             self.trading_mode = "scalping"
@@ -99,7 +99,7 @@ class TradingConfig:
             self.confirm_tf = "H1"
             self.scan_interval_seconds = 60
             self.min_signal_confidence = 56.0
-            self.auto_trade_min_confidence = 70.0
+            self.auto_trade_min_confidence = 60.0
             self.min_risk_reward = 1.40
             self.atr_sl_multiplier = 1.35
             self.tp1_rr = 1.1
@@ -112,7 +112,7 @@ class TradingConfig:
             self.confirm_tf = "D1"
             self.scan_interval_seconds = 600
             self.min_signal_confidence = 58.0
-            self.auto_trade_min_confidence = 72.0
+            self.auto_trade_min_confidence = 64.0
             self.min_risk_reward = 1.70
             self.atr_sl_multiplier = 1.75
             self.tp1_rr = 1.4
@@ -125,7 +125,7 @@ class TradingConfig:
             self.confirm_tf = "H4"
             self.scan_interval_seconds = 180
             self.min_signal_confidence = 56.0
-            self.auto_trade_min_confidence = 70.0
+            self.auto_trade_min_confidence = 60.0
             self.min_risk_reward = 1.50
             self.atr_sl_multiplier = 1.45
             self.tp1_rr = 1.2

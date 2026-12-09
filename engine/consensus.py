@@ -278,8 +278,8 @@ class ConsensusEngine:
                     )
 
         if decision in (Direction.BUY, Direction.SELL):
-            # Sniper Gate 1: Minimum Quorum of Aligned Robots (e.g. >= 3 robots agree)
-            min_quorum = int(getattr(self.config, "min_sniper_robots", 3))
+            # Sniper Gate 1: Minimum Quorum of Aligned Robots (default >= 2 robots agree)
+            min_quorum = int(getattr(self.config, "min_sniper_robots", 2))
             if dir_supporters < min_quorum:
                 blocked_reasons.append(
                     f"Sniper Quorum: Baru {dir_supporters} robot kompak {decision.value} (butuh >= {min_quorum} robot)"
@@ -298,7 +298,7 @@ class ConsensusEngine:
             if p_df is not None and len(p_df) >= 25:
                 adx_now = float(adx(p_df, 14)[0].iloc[-1])
                 atr_now = max(float(atr(p_df, 14).iloc[-1]), 1e-6)
-                min_adx = float(getattr(self.config, "min_sniper_adx", 16.0))
+                min_adx = float(getattr(self.config, "min_sniper_adx", 14.0))
 
                 has_vol_sr_breakout = any(
                     v.robot_name == "sr_price_action"
